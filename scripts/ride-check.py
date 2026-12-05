@@ -129,6 +129,9 @@ async def main():
         assert offer and offer['trip']['id']==trip['id']
         accepted = await request('POST',f"/offers/{offer['offer']['id']}/accept",{'driver_id':did})
         assert Decimal(str(accepted['trip']['driver_bonus']))==Decimal('4.5')
+        # No rider discounts yet: the fare before discount is the price, and the platform pays nothing.
+        assert accepted['trip']['fare_before_discount']==accepted['trip']['price'] and Decimal(str(accepted['trip']['discount_amount']))==0
+        assert (await request('GET',f'/riders/{rid}'))['completed_trips']==0
         # A later bonus change must not change the already-accepted trip.
         replacement = await request('POST','/proposals',{'zone':zone['name'],'type':'incentive','reason':'Changed after acceptance',
             'params':params | {'bonus_per_trip':9}})
@@ -141,11 +144,17 @@ async def main():
         assert Decimal(str(earnings['balance']))==expected and earnings['completed_trips']==1
         assert Decimal(str(earnings['today']))==expected and earnings['mode']=='mock'
         assert len(earnings['entries'])==1 and earnings['entries'][0]['payment_status']=='mock_settled'
+        assert Decimal(str(earnings['entries'][0]['fare']))==Decimal(str(completed[0]['fare_before_discount']))
+        # Eight concurrent completions count the trip once in the rider's usage.
+        usage = await request('GET',f'/riders/{rid}')
+        assert usage['completed_trips']==1
+        assert datetime.fromisoformat(usage['last_completed_at'])==datetime.fromisoformat(completed[0]['completed_at'])
         assert (await request('GET',f'/trips?riderId={rid}'))[0]['pickup_label']=='Test pickup'
         assert (await request('GET',f'/trips?driverId={did}'))[0]['id']==trip['id']
         cancelled = await request('POST','/trips',{'rider_id':rid,'pickup':pickup,'dropoff':dropoff})
         await request('POST',f"/trips/{cancelled['id']}/cancel",{'rider_id':rid})
         assert (await request('GET',f'/drivers/{did}/earnings'))['balance']==earnings['balance']
+        assert (await request('GET',f'/riders/{rid}'))==usage  # a cancelled trip isn't usage
         await request('POST',f'/drivers/{did}/offline')
         key = await request('GET','/push-key')
         assert len(base64.urlsafe_b64decode(key['public_key']+'==='))==65
@@ -160,6 +169,6 @@ async def main():
         first = await request('POST','/push-subscriptions',{'role':'driver','profile_id':dormant,'subscription':subscription})
         assert first==await request('POST','/push-subscriptions',{'role':'driver','profile_id':dormant,'subscription':subscription})
         await request('POST','/push-unsubscribe',{'endpoint':subscription['endpoint']})
-        print('PASS: concurrent/replayed/recovered/legacy approvals, road planning, locked bonuses, exactly-once mock settlement, driver balance, cancellation, history, push identity and subscriptions')
+        print('PASS: concurrent/replayed/recovered/legacy approvals, road planning, locked bonuses, exactly-once mock settlement, driver balance, rider usage, cancellation, history, push identity and subscriptions')
 
 asyncio.run(main())

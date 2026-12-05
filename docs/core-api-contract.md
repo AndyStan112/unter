@@ -41,8 +41,8 @@ A rider can have only one open trip at a time.
 // Zone: Centru, Iosefin, Fabric. A point belongs to the zone with the nearest center.
 {"name": "Iosefin", "lat": 45.7480, "lon": 21.2080}
 
-// Rider
-{"id": "…", "name": "Ana", "created_at": "…"}
+// Rider. completed_trips and last_completed_at are updated when one of the rider's trips completes.
+{"id": "…", "name": "Ana", "created_at": "…", "completed_trips": 4, "last_completed_at": "…"}
 
 // Driver. status: OFFLINE | AVAILABLE | OFFERED | ON_TRIP. position and zone are null until the first location update.
 {"id": "…", "name": "Mihai", "status": "AVAILABLE", "current_trip_id": null,
@@ -145,6 +145,11 @@ A rider can have only one open trip at a time.
 - Trip JSON now also includes `driver_bonus`, `incentive_id`, `distance_meters`, `duration_seconds`,
   `distance_source`, `pickup_label`, and `dropoff_label`. Fare is locked on acceptance using the
   distance stored at booking. Historic trips can have null distance/duration.
+- Trip JSON also includes `fare_before_discount` and `discount_amount` (preparing rider discounts, see
+  [rider-discount-plan.md](rider-discount-plan.md)). `price` is what the rider pays,
+  `fare_before_discount` is what the driver earns (the platform pays `discount_amount`). Both are set
+  on acceptance; `discount_amount` is 0 until discounts exist, and trips accepted before this change
+  have a null `fare_before_discount`.
 
 ## Events (RabbitMQ)
 

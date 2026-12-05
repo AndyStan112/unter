@@ -1,5 +1,6 @@
 package win.windogs.unter;
 
+import java.math.BigDecimal;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
@@ -9,10 +10,14 @@ public class Earnings {
     private final JdbcTemplate db;
     public Earnings(JdbcTemplate db) { this.db=db; }
 
-    /** Called inside the trip completion transaction, never from a message consumer. */
+    /**
+     * Called inside the trip completion transaction, never from a message consumer. The driver earns the
+     * fare before any rider discount: the platform pays the discount. Older trips have no such fare.
+     */
     void settle(Trips.Trip trip) {
+        BigDecimal fare=trip.fareBeforeDiscount()==null ? trip.price() : trip.fareBeforeDiscount();
         db.update("INSERT INTO driver_earnings(trip_id,driver_id,fare,bonus) VALUES (?,?,?,?) ON CONFLICT (trip_id) DO NOTHING",
-                trip.id(),trip.driverId(),trip.price(),trip.driverBonus());
+                trip.id(),trip.driverId(),fare,trip.driverBonus());
     }
 
     @GetMapping("/drivers/{id}/earnings")

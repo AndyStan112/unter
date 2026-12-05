@@ -1,0 +1,666 @@
+# Rider discounts and client reports: implementation plan
+
+Status: **step 1 done (2026-12-05)**, steps 2–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
+risks in section 15.
+
+This plan covers **automatic rider discounts** and a **client report** about them. There are two
+kinds of discount:
+
+- **win-back:** for riders who used to ride and haven't for a while
+- **loyalty:** for riders who spent a lot last month
+
+Discounts are percentages of the fare, with a cap in RON per trip, a limit per rider and a monthly
+budget. Unlike surge rules and incentives, **no person approves individual discounts.** People set the
+policy, and `core` applies it. The agent only reports on what happened.
+
+It builds on [surge-incentive-agent-plan.md](surge-incentive-agent-plan.md) (the surge plan) and reuses
+its pieces:
+
+- the read-only `READER` login
+- the stats endpoints in `core`
+- the MCP tools
+- the agent's report pipeline, outbox, mailer and Reports view
+
+[core-api-contract.md](core-api-contract.md) and [db-schema.md](db-schema.md) describe the
+current state. Driver reports will follow in a separate plan.
+
+---
+
+## 1. Decisions
+
+| Topic | Decision | Source |
+|---|---|---|
+| Who applies discounts | `core` runs the discount rules itself, as a deterministic job. The agent only reports. | decided 2026-12-05 (option A) |
+| Who pays | The platform. Drivers are paid the fare **before** the discount. | decided 2026-12-05 |
+| What counts as usage | Completed trips only, tracked by `riders.last_completed_at` and `riders.completed_trips` | decided 2026-12-05 |
+| Win-back | Last completed trip 30 to 90 days ago, at least 3 completed trips in total. 15 %, at most 10 RON per trip, 2 trips, valid for 14 days. | decided 2026-12-05 |
+| Loyalty | The previous **calendar month's** spend, counted before discounts. Tier 1 ≥ 150 RON gets 5 %, at most **3 RON** per trip. Tier 2 ≥ 300 RON gets 10 %, at most 10 RON per trip. 10 trips in the month. | decided 2026-12-05 (calendar month, Tier 1 cap). Thresholds and percentages suggested, not yet confirmed |
+| Monthly budget | **5000 RON** | decided 2026-12-05 |
+| Months | Calendar months in `Europe/Bucharest`, as `Earnings` already uses for "today" | suggested |
+| One discount per trip | If a rider has more than one active discount, the trip uses the larger one | suggested |
+| With surge | The discount is applied after surge. The same RON cap applies. | suggested |
+| Who can get discounts | Riders with an account, once rider sign-in exists (section 6.3). A rider riding with themselves as the driver doesn't count. | suggested |
+| Win-back cooldown | At most one win-back discount per rider every 90 days | decided 2026-12-05 |
+| Budget split | None: win-back and loyalty share one 5000 RON pool | decided 2026-12-05 |
+
+### 1.1 What stays the same: the agent never writes to `core`
+
+Section 1 of the surge plan still holds. Nothing in this plan gives the agent, the MCP server or the
+mailer a way to write to `core`:
+
+- **Discounts are created by `core`**, from a policy that admins edit through the gateway with the
+  `SERVICE` login, the same way they edit everything else.
+- **The new MCP tools are read-only.** They call new `GET` endpoints with the `READER` login, and each
+  one is added to `READ_ONLY_TOOLS` in `tests/test_mcp_read_only.py`.
+- **The report recommends nothing that anyone acts on automatically.** Its warnings are for people to
+  read, and changing the policy is a manual edit in the dashboard.
+
+Every change in this plan that touches `core` happens in a service Andy owns, so the core parts of
+steps 1 to 4 need his agreement, as before.
+
+---
+
+## 2. Architecture
+
+```mermaid
+flowchart LR
+    subgraph core_svc[core service, Java]
+        POL[(discount_policy)]
+        JOB[Discounts job<br/>every 10 min]
+        GR[(rider_discounts)]
+        PR[Pricing at assignment]
+        ST[GET /stats/riders<br/>GET /stats/discounts]
+        OUT[outbox]
+        POL --> JOB --> GR
+        GR --> PR
+        JOB -- rider.discount_granted --> OUT
+    end
+
+    ADMIN[dashboard admin] -- PUT /discount-policy<br/>via gateway --> POL
+    RIDER[rider app] -- ride-plan, trips,<br/>GET /riders/id/discounts --> PR
+
+    MQ{{RabbitMQ}}
+    OUT --> MQ
+    MQ -- rider.discount_granted --> WORKER[worker: push to rider]
+
+    subgraph analytics[our part]
+        MCP[MCP server<br/>read-only tools]
+        AG[agent<br/>riders report]
+        MAIL[mailer]
+    end
+    MCP -- GET only, READER --> ST
+    AG --> MCP
+    AG -- report.ready kind=riders --> MQ --> MAIL
+```
+
+**How a discount reaches a rider:**
+
+1. The `Discounts` job in `core` finds riders who qualify under the current policy. It creates a grant
+   in `rider_discounts`, as long as the budget allows, and writes `rider.discount_granted` to the
+   outbox in the same transaction.
+2. The worker turns that event into a push notification to the rider.
+3. The rider sees the discount in the app and in the fare estimate.
+4. When a driver accepts the rider's trip, `core` fixes the price with the discount already taken off,
+   and records which grant was used.
+5. When the trip completes, the driver is paid the fare before the discount, and the trip's
+   `discount_amount` is what the platform paid.
+
+**How a client report is made** (the same shape as a zone report):
+
+1. The agent's scheduler fires for the `riders` report.
+2. The agent reads `rider_snapshot` through MCP.
+3. Fixed checks in plain Python raise warnings.
+4. The LLM writes only the summary.
+5. The report and its `report.ready` event are stored in one transaction.
+6. The mailer sends it, and the Reports view shows it.
+
+---
+
+## 3. Data model in `core` (migrations `V11__rider_usage.sql` and `V12__rider_discounts.sql`)
+
+`V11` (step 1) adds the usage columns and the trip fare columns (3.1, and 3.4 without `discount_id`).
+`V12` (step 2) adds the policy, grants and run log (3.2, 3.3, 3.5) and then `trips.discount_id`, which
+needs `rider_discounts` to exist.
+
+### 3.1 `riders`: usage columns
+
+```sql
+ALTER TABLE riders
+  ADD COLUMN last_completed_at timestamptz,
+  ADD COLUMN completed_trips integer NOT NULL DEFAULT 0 CHECK (completed_trips >= 0);
+CREATE INDEX riders_last_completed ON riders (last_completed_at) WHERE last_completed_at IS NOT NULL;
+
+-- Backfill from existing trips.
+UPDATE riders r SET last_completed_at = t.last, completed_trips = t.n
+FROM (SELECT rider_id, max(completed_at) AS last, count(*) AS n
+      FROM trips WHERE status = 'COMPLETED' GROUP BY rider_id) t
+WHERE t.rider_id = r.id;
+```
+
+`Trips.complete` updates both columns in the transaction that completes the trip, right next to
+`earnings.settle`. The `trips` table remains the source of truth, and these two columns are a summary
+the discount job can query cheaply.
+
+The update only runs when the status actually changes to `COMPLETED`. A repeated completion returns
+early, as it does now, so the counter can't count a trip twice.
+
+### 3.2 `discount_policy`: versioned, insert-only
+
+Each change inserts a new row. The newest row is the policy in force. Every grant records the policy
+version that created it, so a report can always explain a grant, even after the policy changes.
+
+```text
+discount_policy
+    id                      bigint identity PK      -- the version
+    enabled                 boolean   default true
+    monthly_budget_ron      numeric(10,2) 5000.00
+    winback_inactive_days   int    30
+    winback_max_days        int    90
+    winback_min_trips       int    3
+    winback_percent         numeric(4,2) 15.00
+    winback_max_ron         numeric(6,2) 10.00     -- per trip
+    winback_trips           int    2
+    winback_valid_days      int    14
+    winback_cooldown_days   int    90
+    tier1_spend_ron         numeric(10,2) 150.00
+    tier1_percent           numeric(4,2)  5.00
+    tier1_max_ron           numeric(6,2)  3.00     -- per trip (lowered 2026-12-05, Q2)
+    tier2_spend_ron         numeric(10,2) 300.00
+    tier2_percent           numeric(4,2) 10.00
+    tier2_max_ron           numeric(6,2) 10.00     -- per trip
+    loyalty_trips           int    10
+    created_at              timestamptz
+```
+
+The migration inserts the defaults above as version 1.
+
+CHECK constraints (enforced in `core`, whatever the dashboard sends):
+
+- percentages are above 0 and at most 50
+- caps are above 0
+- `winback_max_days > winback_inactive_days`
+- `tier2_spend_ron > tier1_spend_ron`
+- every count is at least 1
+
+### 3.3 `rider_discounts`: the grants
+
+```text
+rider_discounts
+    id              uuid PK
+    rider_id        uuid FK riders
+    kind            text CHECK (kind IN ('winback','loyalty'))
+    tier            smallint NULL CHECK (tier IN (1,2))          -- loyalty only
+    percent         numeric(4,2)
+    max_discount    numeric(6,2)                                 -- RON per trip
+    max_trips       int
+    starts_at, ends_at timestamptz CHECK (ends_at > starts_at)
+    budget_month    date          -- first day of the Bucharest month whose budget it counts against
+    period          date NULL     -- loyalty: the month it is valid for
+    policy_id       bigint FK discount_policy
+    basis           jsonb         -- why it was granted: {"last_completed_at","completed_trips"} or {"month","spend"}
+    created_at      timestamptz
+UNIQUE (rider_id, period) WHERE kind = 'loyalty'     -- one loyalty grant per rider per month
+INDEX (rider_id, ends_at)
+INDEX (budget_month)
+```
+
+**A grant has no "trips used" counter.** Its uses are the trips that point to it and haven't been
+cancelled or left unmatched. So:
+
+- a trip cancelled after a driver accepted it gives the use back automatically
+- the number can't drift out of step with the trips
+
+A rider can only have one open trip at a time (`one_open_trip_per_rider`), so two trips can't use
+the last remaining use at the same moment.
+
+### 3.4 `trips`: what the rider paid and what the driver earned
+
+```sql
+-- V11
+ALTER TABLE trips
+  ADD COLUMN fare_before_discount numeric(10,2),
+  ADD COLUMN discount_amount numeric(10,2) NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
+  ADD CONSTRAINT trips_discounted_price CHECK (
+    fare_before_discount IS NULL OR (price IS NOT NULL AND price = fare_before_discount - discount_amount));
+CREATE INDEX trips_completed_month ON trips (completed_at) WHERE status = 'COMPLETED';
+
+-- V12
+ALTER TABLE trips
+  ADD COLUMN discount_id uuid REFERENCES rider_discounts(id),
+  ADD CONSTRAINT trips_discount_consistent CHECK ((discount_id IS NULL) = (discount_amount = 0));
+CREATE INDEX trips_discount ON trips (discount_id) WHERE discount_id IS NOT NULL;
+```
+
+- `price` keeps its current meaning: **what the rider pays.**
+- `fare_before_discount` is set on every trip assigned from now on, and is null on older trips.
+- `Earnings.settle` pays the driver `coalesce(fare_before_discount, price)`. `driver_earnings`
+  doesn't change: `fare` is still what the driver earns.
+
+### 3.5 `discount_runs`: a log of each job run
+
+```text
+discount_runs
+    id uuid PK, ran_at timestamptz, policy_id bigint,
+    kind text, qualified int, granted int, blocked_by_budget int, skipped_active int, skipped_cooldown int
+```
+
+This is the only place that records riders who qualified but got nothing. The report needs that to
+say when the budget, rather than the thresholds, is what limits discounts. Rows older than 180 days
+are deleted by the job.
+
+---
+
+## 4. The `Discounts` job in `core`
+
+It's a `@Scheduled` component, like the `Dispatch` sweep, running every 10 minutes.
+
+- **One instance at a time:** each run is one transaction under `pg_advisory_xact_lock`, so with
+  several `core` instances only one creates grants at a time. That matters because of the budget
+  check.
+- **Safe to run often:**
+  - the unique loyalty index stops duplicate loyalty grants
+  - the active-grant check and the cooldown stop duplicate win-back grants
+  - a run after downtime simply catches up
+- **Disabled policy:** if `enabled = false`, the job does nothing and logs nothing.
+- **Order within a run:** loyalty first, then win-back. When a grant doesn't fit the remaining budget,
+  the job goes on to the next rider, so a smaller grant can still fit.
+- **`POST /discounts/run`** (`SERVICE` only) runs the job immediately and returns the run's counts.
+  Admins can use it, and it lets `discount-check.py` test the job deterministically.
+- **Log counts** describe each run: `qualified = granted + blocked_by_budget + skipped_active +
+  skipped_cooldown`. A rider who already holds this month's loyalty grant counts as `skipped_active`.
+
+### 4.1 Win-back
+
+A rider qualifies when **all** of these hold:
+
+- `completed_trips >= winback_min_trips`
+- `last_completed_at` is at least `winback_inactive_days` ago and at most `winback_max_days` ago
+- they have no active grant of any kind with uses left (`skipped_active` in the log)
+- they had no win-back grant in the last `winback_cooldown_days` (`skipped_cooldown`)
+
+The grant: `winback_percent` off, at most `winback_max_ron` per trip, for `winback_trips` trips, from
+now until now + `winback_valid_days`.
+
+### 4.2 Loyalty
+
+**Spend** for a month is the sum of `coalesce(fare_before_discount, price)` over the rider's completed
+trips with `completed_at` in that Bucharest month. Trips where the rider is also the driver are left
+out once accounts make that detectable (6.3).
+
+- **Spend that qualifies:** at least `tier2_spend_ron` gives Tier 2, otherwise at least
+  `tier1_spend_ron` gives Tier 1.
+- **The grant:** that tier's percentage and cap (`tier1_max_ron` / `tier2_max_ron`), for `loyalty_trips`
+  trips. It runs from the start of the month, or from now if granted later, until the start of next
+  month. `period` is the current month.
+- **When it's checked:** on every run during the month, for riders who qualify and have no grant for
+  this month yet. So a rider blocked by the budget on the 1st can still get the discount later, if
+  budget frees up. It still ends at the end of the month.
+- **Order when budget is short:** Tier 2 before Tier 1, and higher spend first within a tier.
+
+### 4.3 Budget: a grant must never promise money the budget doesn't have
+
+Each grant counts against the budget of the month **it was granted in** (`budget_month`). A win-back
+granted on 25 December and used on 3 January counts against December. This keeps the arithmetic
+simple and means each month's limit is checked once, when the grant is made.
+
+What a grant **reserves:**
+
+- **active grant:** the discounts already used, plus remaining uses × `max_discount`, which is the
+  most it could still cost
+- **ended grant:** only the discounts actually used, so whatever wasn't used is released
+
+A new grant is made only if the reserved total for this month plus the new grant's worst case is at
+most `monthly_budget_ron`. Win-back and loyalty share this one pool. Otherwise the rider counts as
+`blocked_by_budget`.
+
+**This guarantees:**
+
+- actual spend never exceeds the budget
+- a rider who has been granted a discount always gets it
+
+**The cost** is that the reservation is pessimistic: it reserves the cap on every remaining use.
+With the Tier 1 cap lowered to 3 RON (Q2), the worst cases are:
+
+- Tier 1: 30 RON
+- Tier 2: 100 RON
+- win-back: 20 RON
+
+So 5000 RON covers 50 Tier 2 riders, or 166 Tier 1 riders, or a mix of the two. The report shows reserved and actually spent next to each other, so this can be tuned further.
+
+### 4.4 Events
+
+`rider.discount_granted` `{"discount": {…}}` contains the grant including `rider_id`. A summary event
+`discount.policy_changed` `{"policy"}` is sent when an admin saves a new policy.
+
+---
+
+## 5. Applying a discount to a trip
+
+### 5.1 When a driver accepts (`Dispatch.accept`)
+
+After the surge is looked up and the fare calculated (`fare`):
+
+1. Find the rider's best grant: active now (`starts_at <= now() < ends_at`), with uses left, and
+   "Best" means the largest discount on this fare.
+2. `discount = min(round_half_up(fare × percent / 100, 2), max_discount, fare)`.
+3. Set `fare_before_discount = fare`, `discount_amount = discount`, `discount_id`, and
+   `price = fare − discount`.
+
+All of this happens in the existing accept transaction, so the price, the use of the grant and the
+`trip.assigned` event are committed together. If the trip is cancelled or ends unmatched later, the
+use is returned automatically (3.3).
+
+### 5.2 Fare estimate (`POST /ride-plan`)
+
+The request gains an optional `rider_id`. When it's given, the estimate adds `fare_before_discount`,
+`discount_amount` and the discount's kind.
+
+The estimate is a preview, not a promise. A grant that ends between the estimate and the driver
+accepting won't apply, the same as a surge that starts in between.
+
+### 5.3 What changes in the API
+
+- **Trip JSON** gains `fare_before_discount`, `discount_amount` and `discount_id`.
+- **`GET /riders/{id}/discounts`** returns the rider's active grants with `trips_left` and `ends_at`.
+  Each kind also shows its rule, for example "Tier 2: 10 % off, up to 10 RON per ride".
+- **`GET /discount-policy`** returns the current policy (also available to `READER`).
+  **`PUT /discount-policy`** inserts a new version (`SERVICE` only, through the gateway's admin login
+  and CSRF header).
+- `core-api-contract.md` gets these additions and the two new events.
+
+---
+
+## 6. Rider app and notifications
+
+### 6.1 Rider app (PassengerPage)
+
+- A discount banner when the rider has an active grant: kind, percentage, trips left, end date.
+- The fare estimate shows the full fare crossed out next to the discounted one.
+- `TripCard` and `TripHistory` show the discount on discounted trips.
+- The driver's `EarningsCard` doesn't change: it already shows `fare`, which is now the full fare.
+
+### 6.2 Push notification
+
+`push.py` `notification()` handles `rider.discount_granted` for the passenger: "You have 15 % off your
+next 2 rides" or "Thanks for riding: 10 % off this month".
+
+Trip notifications expire after 2 minutes. This one expires at the earlier of 24 hours or the grant's
+`ends_at`. The worker already receives every event (`#`), so no new queue is needed.
+
+### 6.3 Rider accounts
+
+Rider sign-in is planned. Until it exists, a rider is a UUID kept in browser storage. This plan
+doesn't depend on it:
+
+- **Until sign-in exists,** every rider can receive discounts.
+- **Once it exists,** the sign-in work adds a `require_account` policy field, so riders without an
+  account can't get discounts. It's left out until then, because there is nothing it could check.
+  Whether riders without accounts can keep their history by linking it to a new account is part of
+  the sign-in work, not this plan.
+- **Self-rides:** once a person can have both a driver and a rider account, trips where both belong
+  to the same person are left out of spend and get no discount. Until then the budget and per-rider
+  limits cap that abuse (section 15).
+
+---
+
+## 7. Stats endpoints in `core` (read-only)
+
+Same rules as `Stats.java`:
+
+- read-only transactions
+- totals only, never rows for individual riders
+- `from`/`to` windows, here at most 93 days
+
+**`GET /stats/riders`** describes the current state, at the time of the request:
+
+| Field | Definition |
+|---|---|
+| `total` | all riders |
+| `new_30d` | created in the last 30 days |
+| `never_rode` | `completed_trips = 0` |
+| `active` | last completed trip within the last 30 days |
+| `at_risk` | last completed trip 21 to 30 days ago (about to become win-back candidates) |
+| `lapsed` | 30 to 90 days, split into `winback_eligible` (≥ min trips) and `too_few_trips` |
+| `gone` | more than 90 days |
+| `spend_last_month` | riders per spend band (0, <50, 50–150, 150–300, ≥300 RON), `tier1`, `tier2`, median spend of riders who rode |
+| `spend_this_month` | the same bands for the month so far, plus `near_tier1`/`near_tier2` (within 20 % below a threshold) |
+| `tier_retention` | of the previous month's Tier 1/Tier 2 riders, how many still qualify on spend so far this month |
+
+The band and "near" boundaries come from the current policy, so they move when the thresholds
+change.
+
+**`GET /stats/discounts?from=&to=`** covers the window:
+
+| Field | Definition |
+|---|---|
+| `granted` | grants created, by kind and tier |
+| `blocked_by_budget`, `skipped_cooldown` | from the latest `discount_runs` row and summed over the window |
+| `discounted_trips`, `discount_total`, `avg_discount` | completed trips with a discount, by kind |
+| `cap_hit_rate` | share of discounted trips where the cap limited the discount |
+| `discount_share` | discount total ÷ fare before discount, over discounted trips |
+| `winback_outcome` | of win-back grants that **ended** in the window: used at least once, used fully, not used. Plus `rode_again_30d`: of those used, how many riders completed another full-price trip within 30 days of the grant ending (only for grants that ended at least 30 days ago) |
+| `budget` | for the current and previous month: `budget`, `reserved`, `spent`, `remaining`, `loyalty_reserved`, and `projected_spend` (spent so far ÷ days elapsed × days in month) |
+| `policy` | the current version and `changed_in_window` |
+
+`scripts/discount-check.py` (`make discount-check`, in CI) checks these numbers against a known
+scenario, as `stats-check.py` does for zones (section 12).
+
+---
+
+## 8. MCP tools
+
+Added to `mcp_server.py`, read-only, and listed in `READ_ONLY_TOOLS`. The server instructions get one
+sentence about rider tools. Rider tools allow windows of up to 93 days. `stats.MAX_WINDOW` stays at
+7 days for zone tools.
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `rider_cohorts` | – | `GET /stats/riders` |
+| `discount_activity` | `start, end` | `GET /stats/discounts` without `budget` |
+| `discount_budget` | – | budget for this month and last |
+| `discount_policy` | – | the current policy |
+| `rider_snapshot` | `start, end` (default: the last 7 days) | **one call combining all of the above**. The agent's main tool. |
+
+As with zones, nothing goes back to the model at rider level: no ids, no names, no individual trips.
+
+---
+
+## 9. The client report in the agent
+
+### 9.1 Report kinds (migration `agent_0006`)
+
+The agent has one schedule and one settings row today (`id = 1`). This migration makes both per kind:
+
+- **`schedule` and `report_settings`:** add `kind text` (`'zones'` for the existing row) and make it
+  unique in place of `id = 1`. Add a `'riders'` row, disabled by default, with cron `0 8 * * 1`
+  (Mondays 08:00), `Europe/Bucharest`, no recipients.
+- **Window:** `report_settings` gets a `window_days` column (1–93, default 7) used by the rider
+  report. The zone report keeps `window_hours`.
+- **`reports` and `runs`:** add `kind text NOT NULL DEFAULT 'zones'`.
+- **`check-migrations.py`:** must still find the existing schedule row unchanged. It's the same row,
+  with `kind = 'zones'`.
+
+Code changes:
+
+- **Scheduler:** goes through each kind's row.
+- **Runs:**
+  - Both kinds share the advisory lock, so only one run happens at a time.
+  - They also share `MAX_DAILY_RUNS` and the 30-second gap.
+  - `POST /run` takes an optional `kind`.
+- **Settings:** `GET`/`PUT /schedule` take `?kind=`, and leaving it out means `zones`, so the current
+  dashboard keeps working.
+- **Decisions:** `POST /decisions` already answers 404 for a proposal that doesn't exist, and a rider
+  report has no proposals. That needs no change, but it should be covered by a test.
+
+### 9.2 Pipeline (`unter/rider_report.py`, chosen in `report.build` by kind)
+
+1. Read `rider_snapshot` through MCP for the last `window_days`.
+2. **Checks** in `unter/analytics/rider_checks.py` (deterministic, thresholds in one config object):
+
+   | Warning | Fires when |
+   |---|---|
+   | `budget_pace` | reserved ≥ 80 % of the budget, or projected spend ≥ 100 % |
+   | `budget_blocking` | `blocked_by_budget > 0` in the latest run |
+   | `loose_thresholds` | more than 40 % of riders active last month reached a tier |
+   | `winback_unused` | at least 20 win-back grants ended in the window and fewer than 10 % were used |
+   | `cap_binding` | more than 50 % of discounted trips hit the cap (riders get less than the stated percentage) |
+   | `reservation_slack` | spent < 25 % of reserved for last month (the budget reservation is too pessimistic, Q2) |
+   | `policy_off` | the policy is disabled while riders qualify |
+
+   Each warning carries the numbers that triggered it. Warnings don't change anything; they're for
+   the team to read.
+3. **The LLM writes only the summary** (at most 2000 characters). It gets the numbers, the warnings
+   and the policy:
+   - It uses the same `CappedModel` as the zone report, with one structured call and no tools.
+   - The instructions tell it to use only the numbers it was given and to suggest no new values.
+   - It may describe what a warning means, but the dashboard is where the policy changes.
+   - In fake mode, or if the model fails, the summary comes from a template, as it does for zones.
+4. Store the report and the `report.ready` event (with `kind: "riders"`) in one transaction, as
+   `store_report` already does.
+
+**Report JSON:**
+
+```json
+{"kind": "riders", "generated_at": "…", "window": {"from": "…", "to": "…", "days": 7},
+ "summary": "…", "cohorts": {…}, "discounts": {…}, "budget": {…}, "policy": {…},
+ "warnings": [{"id": "budget_pace", "metrics": {…}}],
+ "explained_by": "model|template", "model": "…", "note": null}
+```
+
+### 9.3 Mailer and dashboard
+
+- **Mailer (`report_email.py`):**
+  - Chooses the layout by `kind`. Reports without `kind` are zone reports.
+  - The rider email contains: summary, warnings, rider groups, discount activity, budget, and the
+    policy version.
+  - Subject: "Unter rider report: N warning(s)".
+- **Dashboard:**
+  - **Reports:** a filter by kind. A rider report is shown without approve or reject buttons.
+  - **Overview:** the latest report of each kind.
+  - **Schedule & runs:** one block per kind.
+  - **New Discounts page:** the policy form (`PUT /api/discount-policy`, with a confirmation
+    showing old and new values), plus this month's budget: budget, reserved, spent, remaining.
+
+---
+
+## 10. Privacy
+
+- The model sees only totals and the policy. Riders appear in the report only as counts.
+- Rider-level data stays in `core`: grants, trips, `riders` columns.
+- `rider.discount_granted` carries `rider_id`, like every trip event already does. Only the worker
+  uses it, to address the push notification.
+
+---
+
+## 11. Deployment
+
+| File | Change |
+|---|---|
+| `V11__rider_usage.sql`, `V12__rider_discounts.sql` | section 3 |
+| `core` | `Discounts` job, `Pricing`/`Dispatch.accept`, `RidePlanning`, `Earnings.settle`, `Trips.complete`, new endpoints. No new configuration: everything comes from `discount_policy`. |
+| `agent_0006` | section 9.1 |
+| `docs/core-api-contract.md`, `docs/db-schema.md` | new fields, endpoints and events |
+| Manifests, network policy | **no change**: no new service or connection. The worker already receives every event, and the MCP server already reaches `core`. |
+| `deploy/README.md` | upgrade order: deploy `core` (`V11`/`V12` and the backfill) before the agent's rider report is enabled |
+
+---
+
+## 12. Tests
+
+**`core`, `scripts/discount-check.py` (`make discount-check`, in CI).** The API can't create old
+trips, so this check runs inside the test stack and prepares its data with SQL: it sets
+`riders.last_completed_at`/`completed_trips` and inserts completed trips with past `completed_at`.
+Then it runs the job and checks:
+
+- **Win-back:**
+  - boundaries: 29/30/90/91 days, and 2/3 trips
+  - cooldown
+  - no win-back while another grant is active
+- **Loyalty:**
+  - boundaries at 149.99/150/299.99/300 RON
+  - spend counted before discounts
+  - spend counted in Bucharest months, including a trip completed just after midnight on the 1st
+  - only one grant per month, even when the job runs twice
+- **Pricing:**
+  - percentage vs cap
+  - the larger of two grants is used
+  - surge is applied before the discount
+  - `price = fare_before_discount − discount_amount`
+- **Uses:** a cancelled trip gives its use back, and a grant with no uses left isn't applied.
+- **Driver pay:** the driver is paid the full fare, and the platform cost equals `discount_amount`.
+- **Budget:**
+  - never exceeded, including with two job runs started at the same time
+  - one pool shared by win-back and loyalty
+  - riders blocked by the budget are counted
+  - a rider blocked earlier gets the grant once budget is released
+- **Stats endpoints:** match the scenario.
+
+**Python:**
+
+- `tests/test_rider_checks.py`: table-driven, one case per warning and boundary
+- `tests/test_rider_report.py`: fake mode, model text accepted or replaced by the template
+- `tests/test_mcp_tools.py`: the new tools against a fake `core`, and window limits
+- `tests/test_mcp_read_only.py`: allowlist updated
+- `tests/test_mailer.py`: rider layout, and a report without `kind` still rendered as zones
+- `tests/test_gateway_decisions.py`: a rider report has no proposals to decide
+- `make migrations-check`: `agent_0006` keeps the existing schedule and settings rows
+
+**Simulator (optional):** a `--history` option that backdates some riders' activity, so a demo stack
+has riders in every group.
+
+---
+
+## 13. Work breakdown and order
+
+1. ✅ **Usage columns and driver pay** (`V11`, done 2026-12-05): the `riders` columns and backfill,
+   the new `trips` columns, and `Earnings.settle` on the full fare. Behaviour doesn't change yet.
+   - `Dispatch.accept` sets `fare_before_discount = price`, and `discount_amount` stays 0.
+   - `Trips.complete` updates the rider's usage from the trip row, only on the change to `COMPLETED`.
+   - Rider JSON gains `completed_trips` and `last_completed_at`. Trip JSON gains
+     `fare_before_discount` and `discount_amount`. Both are in `core-api-contract.md`.
+   - Tested:
+     - `check-migrations.py`: backfill on a populated pre-earnings database, including a rider with
+       no trips.
+     - `ride-check.py`: eight concurrent completions count once, a cancelled trip doesn't count, and
+       the driver's earnings equal `fare_before_discount`.
+     - All stack checks and the simulator pass on a fake-agent stack, and rider usage matched
+       `trips` for every rider afterwards.
+2. **Policy, grants and job** (`V12`): `discount_policy`, `rider_discounts`, `discount_runs`,
+   the `Discounts` job with the budget, the events, `GET/PUT /discount-policy`.
+3. **Pricing:** `Dispatch.accept`, `/ride-plan`, `GET /riders/{id}/discounts`, the trip JSON fields.
+4. **Stats endpoints** and `discount-check.py`.
+5. **MCP tools** (section 8).
+6. **Agent:** `agent_0006`, per-kind schedule and settings, `rider_checks.py`, `rider_report.py`.
+7. **Mailer and dashboard**, including the Discounts page.
+8. **Rider app and push** (section 6).
+9. **Docs and deployment** (section 11).
+
+Steps 1–3 are `core` work and can ship (and be tested in the rider app) before any reporting exists.
+Steps 5–6 can start against a fake `core` as soon as the response shapes from step 4 are agreed.
+
+---
+
+## 14. Open questions
+
+1. ~~**Budget split**~~: **answered 2026-12-05: one 5000 RON pool** for win-back and loyalty.
+2. ~~**Budget reservation**~~: **answered 2026-12-05: keep the worst-case reservation and lower the
+   Tier 1 cap to 3 RON.**
+3. ~~**Win-back cooldown**~~: **answered 2026-12-05: 90 days.**
+4. **Tier thresholds and percentages** (150/300 RON, 5 %/10 %): confirm.
+5. **Telling riders how close they are**, for example "Spend 30 RON more this month for 10 % off
+   next month". `GET /riders/{id}/discounts` could return it cheaply, but it's a product decision.
+6. **Policy changes mid-month:** grants already made keep their terms and only new grants use the
+   new policy. Is that acceptable for loyalty grants made on the 1st?
+
+## 15. Known risks (accepted for now)
+
+1. **No rider accounts yet.** Until sign-in exists, a rider is a browser profile. A person can't
+   create discount eligibility by clearing storage, since a new rider has no history. But the per-rider
+   limits are really per-browser limits.
+2. **Self-rides** (the same person as driver and rider) can turn platform-paid discounts into cash
+   until accounts link the two. The cost is capped by the per-rider and monthly limits.
+3. **Estimate ≠ final price** if a grant ends or runs out between the estimate and the driver
+   accepting (section 5.2).
+4. **Win-back results show correlation, not effect.** Without a comparison group of eligible riders
+   who get no discount, the report can't show whether the discount brought a rider back. A small
+   random comparison group can be added later as a policy field.

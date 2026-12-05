@@ -153,7 +153,8 @@ try:
         if int(migration.name.split('__')[0][1:]) <= 7:
             postgres(migration.read_text(), database=legacy_core)
     postgres("""
-        INSERT INTO riders(id,name) VALUES ('00000000-0000-4000-8000-000000000001','Historical rider');
+        INSERT INTO riders(id,name) VALUES ('00000000-0000-4000-8000-000000000001','Historical rider'),
+                                           ('00000000-0000-4000-8000-000000000004','Rider without trips');
         INSERT INTO drivers(id,name) VALUES ('00000000-0000-4000-8000-000000000002','Historical driver');
         INSERT INTO trips(id,rider_id,driver_id,zone,pickup_lat,pickup_lon,dropoff_lat,dropoff_lon,status,price,completed_at)
         VALUES ('00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-000000000001',
@@ -166,6 +167,12 @@ try:
                     database=legacy_core).strip() == 't'
     assert postgres("SELECT price=12.34 AND driver_bonus=0 AND distance_meters IS NULL FROM trips",
                     database=legacy_core).strip() == 't'
-    print('PASS: populated core upgrade preserves historical fares and backfills one mock settlement without inventing bonuses')
+    assert postgres("""SELECT bool_and(CASE WHEN name='Historical rider'
+                                    THEN completed_trips=1 AND last_completed_at=(SELECT completed_at FROM trips)
+                                    ELSE completed_trips=0 AND last_completed_at IS NULL END) FROM riders""",
+                    database=legacy_core).strip() == 't'
+    assert postgres("SELECT fare_before_discount IS NULL AND discount_amount=0 FROM trips", database=legacy_core).strip() == 't'
+    print('PASS: populated core upgrade preserves historical fares, backfills one mock settlement without inventing bonuses '
+          'and backfills rider usage')
 finally:
     postgres('DROP DATABASE ' + legacy_core + ' WITH (FORCE)')
