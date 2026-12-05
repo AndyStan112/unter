@@ -7,7 +7,9 @@ loyalty boundaries, the cooldown, the active-grant rule, idempotent and concurre
 (never exceeded, a smaller grant still fits, a blocked rider is granted later) and a disabled policy.
 Then it books real rides through the API (step 3): the fare estimate, the price fixed on acceptance,
 the driver paid the whole fare, a cancelled ride giving its use back, the last use, the larger of two
-discounts and the per-trip cap. It changes the discount policy while it runs and restores it at the end.
+discounts and the per-trip cap. Last, it checks GET /stats/riders and GET /stats/discounts (step 4) by
+the change a known scenario makes to them, so other riders on the stack don't matter. It changes the
+discount policy while it runs and restores it at the end.
 
 Writes test rows straight into core. Run it only on a disposable test stack, never on a shared one.
 """
@@ -17,7 +19,9 @@ import subprocess
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+import json
+import statistics
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 import httpx
@@ -133,6 +137,19 @@ def ride(rider_id, driver_id, finish):
 
 def left(rider_id):
     return [(d['id'], d['trips_left']) for d in call('GET', f'/riders/{rider_id}/discounts')]
+
+
+def delta(after, before):
+    """after - before for every number in two equal-shaped stats results (Decimal for money)."""
+    if isinstance(after, dict):
+        before = before or {}
+        return {k: delta(after[k], before.get(k)) for k in after
+                if isinstance(after[k], (dict, int, float)) and not isinstance(after[k], bool)}
+    return Decimal(str(after)) - Decimal(str(before or 0))
+
+
+def window_start():
+    return (datetime.now(timezone.utc) - timedelta(days=90)).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 def run(times=1):
@@ -297,6 +314,93 @@ def main():
         call('POST', f'/drivers/{driver_id}/offline')
         print('PASS: ride plan with and without a rider, price fixed on acceptance, driver paid the whole fare, '
               'cancelled ride gives its use back, no discount after the last use, larger discount chosen, cap applied')
+
+        # --- Step 4: GET /stats/riders, by the change a known scenario makes.
+        current = call('GET', '/discount-policy')['id']  # every save made a new version
+        before = call('GET', '/stats/riders')
+        assert before['policy_id'] == current and before['thresholds']['at_risk_days'] == 21, before['thresholds']
+        g = {name: rider(name) for name in ('never', 'active', 'at_risk', 'lapsed_ok', 'lapsed_few', 'gone')}
+        usage(g['active'], 3, '5 days')
+        usage(g['at_risk'], 3, '25 days')
+        usage(g['lapsed_ok'], 3, '40 days')
+        usage(g['lapsed_few'], 1, '40 days')
+        usage(g['gone'], 5, '120 days')
+        sp = {name: rider(name) for name in ('s100', 's130', 's200', 's250', 's400')}
+        for name, amount in (('s100', 100), ('s130', 130), ('s200', 200), ('s250', 250), ('s400', 400)):
+            trip(sp[name], LAST_MONTH_MID, amount)
+        trip(sp['s200'], 'now()', 160)
+        trip(sp['s400'], 'now()', 50)
+        after = call('GET', '/stats/riders')
+        d = delta(after, before)
+        # The spend riders' trips were inserted directly, so their usage summary says they never rode.
+        assert d['riders'] == {'total': 11, 'new_30d': 11, 'never_rode': 6, 'active': 1, 'at_risk': 1,
+                               'lapsed_winback_eligible': 1, 'lapsed_too_few_trips': 1, 'gone': 1}, d['riders']
+        assert sum(v for k, v in after['riders'].items() if k not in ('total', 'new_30d')) == after['riders']['total']
+        assert d['last_month'] == {'rode': 5, 'below_tier1': 2, 'near_tier1': 1, 'tier1': 2, 'near_tier2': 1, 'tier2': 1,
+                                   'total_spend': 1080, 'median_spend': d['last_month']['median_spend']}, d['last_month']
+        assert d['this_month'] == {'rode': 2, 'below_tier1': 1, 'near_tier1': 0, 'tier1': 1, 'near_tier2': 0, 'tier2': 0,
+                                   'total_spend': 210, 'median_spend': d['this_month']['median_spend']}, d['this_month']
+        assert d['tier_retention'] == {'last_month_tiered': 3, 'riding_this_month': 2, 'requalified_so_far': 1}, d['tier_retention']
+        spends = sql(f"""SELECT sum(coalesce(fare_before_discount, price)) FROM trips WHERE status='COMPLETED'
+                         AND completed_at >= {MONTH_START} - interval '1 month' AND completed_at < {MONTH_START} GROUP BY rider_id""")
+        median = statistics.median(Decimal(v) for v in spends.split())
+        assert Decimal(str(after['last_month']['median_spend'])) == median.quantize(Decimal('0.01'), ROUND_HALF_UP), (after['last_month'], median)
+        print('PASS: /stats/riders groups add up and move by the scenario; spend bands, near-tier counts, median and tier retention')
+
+        # --- Step 4: GET /stats/discounts over the last 90 days, by the change a known scenario makes.
+        path = f'/stats/discounts?from={window_start()}'
+        before = call('GET', path)
+        run()  # grants lapsed_ok (win-back), s200 and s250 (Tier 1), s400 (Tier 2)
+        capped_rider = rider('capped')
+        capped = active_grant(capped_rider, 50, 1, 5)
+        capped_trip, _ = ride(capped_rider, driver_id, 'complete')
+        loyal_trip, _ = ride(sp['s400'], driver_id, 'complete')
+        call('POST', f'/drivers/{driver_id}/offline')
+        assert loyal_trip['discount_id'] and Decimal(str(loyal_trip['discount_amount'])) == off(loyal_trip['fare_before_discount'], 10, 10)
+        o = {name: rider(name) for name in ('came_back', 'never_used', 'used_up')}
+        came_back = old_grant(o['came_back'], 'winback', '54 days', ends_ago='40 days')
+        trip(o['came_back'], "now() - interval '45 days'", 17, fare_before=20, discount=3, discount_id=came_back)
+        trip(o['came_back'], "now() - interval '35 days'", 20)
+        old_grant(o['never_used'], 'winback', '54 days', ends_ago='40 days')
+        used_up = old_grant(o['used_up'], 'winback', '15 days', ends_ago='1 day')
+        for days in (10, 5):
+            trip(o['used_up'], f"now() - interval '{days} days'", 17, fare_before=20, discount=3, discount_id=used_up)
+        after = call('GET', path)
+        d = delta(after, before)
+        # The job's lapsed_ok grant, plus the four win-back fixtures made above (all inside the 90 days).
+        assert d['granted'] == {'winback': 5, 'loyalty_tier1': 2, 'loyalty_tier2': 1}, d['granted']
+        capped_fare, loyal_fare = Decimal(str(capped_trip['fare_before_discount'])), Decimal(str(loyal_trip['fare_before_discount']))
+        loyal_off = Decimal(str(loyal_trip['discount_amount']))
+        assert {k: d['trips']['winback'][k] for k in ('discounted_trips', 'fare_total', 'discount_total', 'cap_hits')} == \
+               {'discounted_trips': 4, 'fare_total': capped_fare + 60, 'discount_total': 10, 'cap_hits': 1}, d['trips']['winback']
+        assert {k: d['trips']['loyalty'][k] for k in ('discounted_trips', 'fare_total', 'discount_total', 'cap_hits')} == \
+               {'discounted_trips': 1, 'fare_total': loyal_fare, 'discount_total': loyal_off, 'cap_hits': 0}, d['trips']['loyalty']
+        w = after['trips']['winback']
+        assert w['cap_hit_rate'] == round(w['cap_hits'] / w['discounted_trips'], 3)
+        assert d['winback_outcome'] == {'ended': 3, 'used': 2, 'used_fully': 1, 'unused': 1, 'followed_up': 1, 'rode_again_30d': 1}, d['winback_outcome']
+        # Spend counts against each grant's own budget month.
+        months = dict(line.split('|') for line in sql(f"""SELECT id, budget_month FROM rider_discounts
+                     WHERE id IN ('{came_back}','{used_up}','{capped}','{loyal_trip['discount_id']}')""").splitlines())
+        spent = {'this_month': Decimal(0), 'last_month': Decimal(0)}
+        for grant_id, amount in ((came_back, 3), (used_up, 6), (capped, 1), (loyal_trip['discount_id'], loyal_off)):
+            for key in spent:
+                if months[grant_id] == after['budget'][key]['month']:
+                    spent[key] += Decimal(str(amount))
+        assert {k: d['budget'][k]['spent'] for k in spent} == spent, (d['budget'], spent)
+        now_budget = after['budget']['this_month']
+        assert Decimal(str(now_budget['budget'])) == Decimal(str(policy['monthly_budget_ron']))
+        assert Decimal(str(now_budget['remaining'])) == Decimal(str(now_budget['budget'])) - Decimal(str(now_budget['reserved']))
+        assert Decimal(str(now_budget['reserved'])) == Decimal(str(run()[0]['budget']['reserved'])), 'same reservation as the job'
+        assert now_budget['projected_spend'] is None or Decimal(str(now_budget['projected_spend'])) >= Decimal(str(now_budget['spent']))
+        assert after['policy'] == {'id': current, 'changed_in_window': True}
+        assert after['latest_run']['winback'] and after['latest_run']['loyalty'] and after['max_blocked_by_budget']['loyalty'] >= 1
+        call('GET', f'/stats/discounts?from={(datetime.now(timezone.utc) - timedelta(days=100)).strftime("%Y-%m-%dT%H:%M:%SZ")}', expect=(400,))
+        call('GET', '/stats/discounts?from=2030-01-01T00:00:00Z&to=2029-01-01T00:00:00Z', expect=(400,))
+        # Totals only: no rider of this scenario appears in either result.
+        text = json.dumps(after) + json.dumps(call('GET', '/stats/riders'))
+        assert not [x for x in [*g.values(), *sp.values(), *o.values(), capped_rider] if x in text]
+        print('PASS: /stats/discounts grants, discounted trips and cap hits by kind, win-back outcome and return rate, '
+              'budget per grant month, policy, latest run; windows checked; totals only')
     finally:
         restored = call('PUT', '/discount-policy', original)
         assert {k: v for k, v in restored.items() if k not in ('id', 'created_at')} == \

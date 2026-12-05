@@ -1,6 +1,6 @@
 # Rider discounts and client reports: implementation plan
 
-Status: **steps 1–3 done (2026-12-05)**, steps 4–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
+Status: **steps 1–4 done (2026-12-05)**, steps 5–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
 risks in section 15.
 
 This plan covers **automatic rider discounts** and a **client report** about them. There are two
@@ -415,32 +415,22 @@ Same rules as `Stats.java`:
 
 | Field | Definition |
 |---|---|
-| `total` | all riders |
-| `new_30d` | created in the last 30 days |
-| `never_rode` | `completed_trips = 0` |
-| `active` | last completed trip within the last 30 days |
-| `at_risk` | last completed trip 21 to 30 days ago (about to become win-back candidates) |
-| `lapsed` | 30 to 90 days, split into `winback_eligible` (≥ min trips) and `too_few_trips` |
-| `gone` | more than 90 days |
-| `spend_last_month` | riders per spend band (0, <50, 50–150, 150–300, ≥300 RON), `tier1`, `tier2`, median spend of riders who rode |
-| `spend_this_month` | the same bands for the month so far, plus `near_tier1`/`near_tier2` (within 20 % below a threshold) |
-| `tier_retention` | of the previous month's Tier 1/Tier 2 riders, how many still qualify on spend so far this month |
+| `thresholds` | the boundaries used, from the current policy (`at_risk_days`, `inactive_days`, `max_days`, `min_trips`, the tier spends) |
+| `riders` | a partition of all riders that adds up to `total`: `never_rode`, `active` (last trip under `at_risk_days` ago), `at_risk` (from `at_risk_days` to `inactive_days`: the last 30 % before win-back, so 21–30 days by default), `lapsed_winback_eligible` / `lapsed_too_few_trips` (30–90 days, split at the minimum trips), `gone` (over 90 days). Also `new_30d`: created in the last 30 days |
+| `last_month`, `this_month` | riders who completed a trip in that Bucharest month: `rode`, `below_tier1` (of which `near_tier1`: within 20 % below Tier 1), `tier1` (of which `near_tier2`), `tier2`, `total_spend`, `median_spend`. Spend is counted as the job counts it. This month is "so far" |
+| `tier_retention` | of last month's Tier 1/2 riders: `last_month_tiered`, `riding_this_month`, `requalified_so_far` (already spent enough this month for the same tier) |
 
-The band and "near" boundaries come from the current policy, so they move when the thresholds
-change.
-
-**`GET /stats/discounts?from=&to=`** covers the window:
+**`GET /stats/discounts?from=&to=`** covers a window (default the last 7 days, at most 93):
 
 | Field | Definition |
 |---|---|
-| `granted` | grants created, by kind and tier |
-| `blocked_by_budget`, `skipped_cooldown` | from the latest `discount_runs` row and summed over the window |
-| `discounted_trips`, `discount_total`, `avg_discount` | completed trips with a discount, by kind |
-| `cap_hit_rate` | share of discounted trips where the cap limited the discount |
-| `discount_share` | discount total ÷ fare before discount, over discounted trips |
-| `winback_outcome` | of win-back grants that **ended** in the window: used at least once, used fully, not used. Plus `rode_again_30d`: of those used, how many riders completed another full-price trip within 30 days of the grant ending (only for grants that ended at least 30 days ago) |
-| `budget` | for the current and previous month: `budget`, `reserved`, `spent`, `remaining`, `loyalty_reserved`, and `projected_spend` (spent so far ÷ days elapsed × days in month) |
-| `policy` | the current version and `changed_in_window` |
+| `policy` | the current version `id`, and `changed_in_window` |
+| `granted` | grants created in the window: `winback`, `loyalty_tier1`, `loyalty_tier2` |
+| `latest_run` | the newest job run's counts per kind. Each run counts riders as they are at that moment, so runs are never summed (changed from "summed over the window" in the first draft) |
+| `max_blocked_by_budget` | the most riders the budget blocked at once, over the runs in the window, per kind |
+| `trips` | per kind, completed discounted trips in the window: `discounted_trips`, `fare_total`, `discount_total`, `avg_discount`, `discount_share` (discount ÷ fare), `cap_hits` / `cap_hit_rate` (the cap limited the discount) |
+| `winback_outcome` | win-back grants that **ended** in the window: `ended`, `used`, `used_fully`, `unused`, `followed_up` (used and ended at least 30 days ago), `rode_again_30d` (of those, riders who completed another trip, not on that grant, within 30 days of its end) |
+| `budget` | `this_month` and `last_month`, by grant month: `budget` (in force at the month's end), `reserved` (as the job counts it), `spent` (discounts on completed trips), `remaining`, and for this month `projected_spend` (spent so far scaled to the whole month; null in its first day). There is no `loyalty_reserved`: win-back and loyalty share one pool |
 
 `scripts/discount-check.py` (`make discount-check`, in CI) checks these numbers against a known
 scenario, as `stats-check.py` does for zones (section 12).
@@ -665,7 +655,19 @@ has riders in every group.
      - no discount after the last use
      - the larger of two discounts is chosen
      - the per-trip cap
-4. **Stats endpoints** and `discount-check.py`.
+4. ✅ **Stats endpoints** (done 2026-12-05): `GET /stats/riders` and `GET /stats/discounts` in
+   `RiderStats.java`, in read-only transactions, totals only (section 7 describes them as built).
+   - **Shared code:** `Stats.window` now takes a default and a maximum, and `Discounts.month()` is
+     shared with the job.
+   - **Tested:** `discount-check.py` measures the change a known scenario makes, so other riders on
+     the stack don't matter. It checks:
+     - every rider group, spend band and near-tier count, and tier retention
+     - the median, against an independent calculation in Python
+     - grants, discounted trips and cap hits per kind
+     - the win-back outcome and return rate, using old grants made with SQL
+     - spend counted against each grant's own budget month, and that `reserved` matches the job's
+     - bad windows, and that no rider id appears in either response
+   - `readonly-check` confirms the `READER` login can read both endpoints.
 5. **MCP tools** (section 8).
 6. **Agent:** `agent_0006`, per-kind schedule and settings, `rider_checks.py`, `rider_report.py`.
 7. **Mailer and dashboard**, including the Discounts page.

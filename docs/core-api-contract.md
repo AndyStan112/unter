@@ -114,6 +114,8 @@ A rider can have only one open trip at a time.
 | `GET /stats/zones?from=&to=&bucket=&zone=` | | Trip, wait and offer figures per zone and time bucket (below) |
 | `GET /stats/flows?from=&to=` | | Trips per pickup zone → dropoff zone, all 9 pairs |
 | `GET /stats/supply` | | Drivers per zone right now: `available`, `offered`, `on_trip`, `stale`, plus `waiting_trips` |
+| `GET /stats/riders` | | Rider groups by last completed trip, spend per Bucharest month (this and last), tier retention. Totals only. Fields: [rider-discount-plan.md](rider-discount-plan.md), section 7 |
+| `GET /stats/discounts?from=&to=` | | Grants, discounted trips per kind, win-back outcome, latest job run, budget this and last month. Default the last 7 days, at most 93. Totals only. Same section |
 
 **Stats rules** (read-only, used by the MCP server and agent):
 - `from`/`to`: ISO-8601 with an offset (`2026-11-03T08:00:00Z`; encode `+` as `%2B`). Default: the last 24 hours. `to` after now is cut at now. At most 7 days.

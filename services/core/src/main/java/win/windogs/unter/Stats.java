@@ -152,13 +152,14 @@ public class Stats {
         MapSqlParameterSource params() { return new MapSqlParameterSource("from",from).addValue("to",to); }
     }
     /** Defaults to the last 24 hours. A window ending in the future is cut at now, so no empty future buckets. */
-    static Window window(String from, String to) {
+    static Window window(String from, String to) { return window(from,to,Duration.ofHours(24),MAX_WINDOW); }
+    static Window window(String from, String to, Duration fallback, Duration max) {
         OffsetDateTime now=OffsetDateTime.now(ZoneOffset.UTC);
         OffsetDateTime end=to==null ? now : time(to,"to");
         if (end.isAfter(now)) end=now;
-        OffsetDateTime start=from==null ? end.minusHours(24) : time(from,"from");
+        OffsetDateTime start=from==null ? end.minus(fallback) : time(from,"from");
         if (!start.isBefore(end)) throw Errors.badRequest("invalid_request","from must be before to");
-        if (Duration.between(start,end).compareTo(MAX_WINDOW)>0) throw Errors.badRequest("invalid_request","The window can be at most 7 days");
+        if (Duration.between(start,end).compareTo(max)>0) throw Errors.badRequest("invalid_request","The window can be at most "+max.toDays()+" days");
         return new Window(start,end);
     }
     private static OffsetDateTime time(String value, String field) {

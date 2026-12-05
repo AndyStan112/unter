@@ -162,14 +162,7 @@ public class Discounts {
         return tx.execute(status->{
             db.query("SELECT pg_advisory_xact_lock(?)",(RowCallbackHandler) rs->{},LOCK);
             Policy policy=policy();
-            Month month=db.queryForObject("""
-                    SELECT now() AS now, date_trunc('month', now() AT TIME ZONE ?)::date AS month,
-                      date_trunc('month', now() AT TIME ZONE ?) AT TIME ZONE ? AS start,
-                      (date_trunc('month', now() AT TIME ZONE ?) - interval '1 month') AT TIME ZONE ? AS previous_start,
-                      (date_trunc('month', now() AT TIME ZONE ?) + interval '1 month') AT TIME ZONE ? AS next_start""",
-                    (rs,i)->new Month(rs.getObject("now",OffsetDateTime.class),rs.getObject("month",LocalDate.class),
-                            rs.getObject("start",OffsetDateTime.class),rs.getObject("previous_start",OffsetDateTime.class),
-                            rs.getObject("next_start",OffsetDateTime.class)),ZONE,ZONE,ZONE,ZONE,ZONE,ZONE,ZONE);
+            Month month=month();
             BigDecimal[] remaining={policy.monthlyBudgetRon().subtract(reserved(month))};
             if (!policy.enabled())
                 return new Run(month.now().toInstant(),policy.id(),false,budget(policy,month,remaining[0]),List.of());
@@ -180,6 +173,17 @@ public class Discounts {
             db.update("DELETE FROM discount_runs WHERE ran_at < now() - interval '180 days'");
             return new Run(month.now().toInstant(),policy.id(),true,budget(policy,month,remaining[0]),runs);
         });
+    }
+    /** The current Bucharest month and its neighbours, by the database clock (also used by RiderStats). */
+    Month month() {
+        return db.queryForObject("""
+                SELECT now() AS now, date_trunc('month', now() AT TIME ZONE ?)::date AS month,
+                  date_trunc('month', now() AT TIME ZONE ?) AT TIME ZONE ? AS start,
+                  (date_trunc('month', now() AT TIME ZONE ?) - interval '1 month') AT TIME ZONE ? AS previous_start,
+                  (date_trunc('month', now() AT TIME ZONE ?) + interval '1 month') AT TIME ZONE ? AS next_start""",
+                (rs,i)->new Month(rs.getObject("now",OffsetDateTime.class),rs.getObject("month",LocalDate.class),
+                        rs.getObject("start",OffsetDateTime.class),rs.getObject("previous_start",OffsetDateTime.class),
+                        rs.getObject("next_start",OffsetDateTime.class)),ZONE,ZONE,ZONE,ZONE,ZONE,ZONE,ZONE);
     }
     private static Budget budget(Policy policy, Month month, BigDecimal remaining) {
         return new Budget(month.month(),policy.monthlyBudgetRon(),policy.monthlyBudgetRon().subtract(remaining),remaining);
