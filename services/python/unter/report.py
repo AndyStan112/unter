@@ -165,8 +165,11 @@ async def build(mode: str, model: str, now: datetime | None = None, window_hours
 
 
 def ready_event(report_id, run_id, source: str, built: dict, recipients: list[str]) -> dict:
-    """The data of a report.ready event: the whole report, so consumers (the mailer) need no database."""
-    return {'report_id': str(report_id), 'run_id': str(run_id), 'source': source, 'recipients': list(recipients), **built}
+    """The data of a report.ready event: the whole report, so consumers (the mailer) need no database.
+
+    kind is 'zones' or 'riders'; zone reports don't carry it in their own JSON."""
+    return {'report_id': str(report_id), 'run_id': str(run_id), 'source': source, 'recipients': list(recipients),
+            'kind': built.get('kind', 'zones'), **built}
 
 
 def run_result(report_id, built: dict) -> str:

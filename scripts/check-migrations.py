@@ -51,8 +51,10 @@ config = migration_config(service)
 head = ScriptDirectory.from_config(config).get_current_head()
 
 def snapshot():
+    # agent_0006 adds a kind column to schedule and runs; the rows themselves must stay as they were.
     with connect() as db:
-        return {table: db.execute('SELECT * FROM '+table+' ORDER BY id').fetchall() for table in tables}
+        return {table: [{k: v for k, v in row.items() if k != 'kind'}
+                        for row in db.execute('SELECT * FROM '+table+' ORDER BY id').fetchall()] for table in tables}
 
 if case == 'drift':
     table = tables[0]
@@ -85,11 +87,14 @@ else:
     with connect() as db:
         assert db.execute('SELECT version_num FROM alembic_version').fetchone()['version_num'] == head
         if service == 'agent':
-            # agent_0002-0004: one default settings row; empty reports, outbox, deliveries and decisions.
-            assert db.execute('SELECT id, window_hours, recipients FROM report_settings').fetchall() == [
-                {'id': 1, 'window_hours': 24, 'recipients': []}]
+            # agent_0002-0006: a default settings row per kind; empty reports, outbox, deliveries and decisions.
+            assert db.execute('SELECT id, kind, window_hours, window_days, recipients FROM report_settings ORDER BY id').fetchall() == [
+                {'id': 1, 'kind': 'zones', 'window_hours': 24, 'window_days': 7, 'recipients': []},
+                {'id': 2, 'kind': 'riders', 'window_hours': 24, 'window_days': 7, 'recipients': []}]
             assert db.execute('SELECT (SELECT count(*) FROM reports) + (SELECT count(*) FROM agent_outbox) '
                               '+ (SELECT count(*) FROM report_deliveries) + (SELECT count(*) FROM report_decisions) AS n').fetchone()['n'] == 0
+            # agent_0006: existing schedule rows and runs are zone ones; the app adds the riders schedule row.
+            assert all(r['kind'] == 'zones' for r in db.execute('SELECT kind FROM schedule UNION ALL SELECT kind FROM runs').fetchall())
     if before is not None:
         assert snapshot() == before, 'Legacy rows or schedule were changed'
     else:
@@ -97,6 +102,21 @@ else:
     # Re-running startup migrations must be a no-op.
     upgrade_database(service)
     assert snapshot() == before
+    if service == 'agent':
+        # agent_0006 down and up again: the zone rows survive, rider rows and reports go, and come back empty.
+        with connect() as db:
+            db.execute("INSERT INTO schedule (id, kind, cron, timezone, enabled, next_at) VALUES (2,'riders','0 8 * * 1','UTC',false,now()) ON CONFLICT DO NOTHING")
+            db.execute("INSERT INTO runs (id, source, status, mode, model, kind) VALUES ('00000000-0000-0000-0000-0000000000a1','manual','completed','fake','m','riders')")
+            db.execute("INSERT INTO reports (id, run_id, window_from, window_to, report, kind) VALUES ('00000000-0000-0000-0000-0000000000b1','00000000-0000-0000-0000-0000000000a1',now(),now(),'{}','riders')")
+            db.execute("INSERT INTO report_deliveries (report_id, status) VALUES ('00000000-0000-0000-0000-0000000000b1','skipped')")
+        command.downgrade(config, 'agent_0005')
+        with connect() as db:
+            assert db.execute('SELECT count(*) AS n FROM reports').fetchone()['n'] == 0
+            assert db.execute('SELECT count(*) AS n FROM report_deliveries').fetchone()['n'] == 0
+            assert db.execute('SELECT id FROM report_settings').fetchall() == [{'id': 1}]
+            db.execute("DELETE FROM runs WHERE id='00000000-0000-0000-0000-0000000000a1'")
+        command.upgrade(config, 'head')
+        assert snapshot() == before, 'agent_0006 downgrade and upgrade changed existing rows'
     # An isolated test-only revision proves real incremental upgrade and rollback.
     with tempfile.TemporaryDirectory(prefix='unter-migration-chain-') as folder:
         original = Path(config.get_main_option('script_location'))

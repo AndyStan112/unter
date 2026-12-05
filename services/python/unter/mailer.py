@@ -128,6 +128,10 @@ async def handle(db, event: dict, smtp: Smtp | None, send=None) -> str:
     if not data.get('recipients'):
         record(db, report_id, 'skipped', 'no recipients configured')
         return 'skipped'
+    if data.get('kind', 'zones') != 'zones':
+        # The email layout for rider reports comes with the dashboard work (rider-discount-plan.md, step 7).
+        record(db, report_id, 'skipped', 'no email layout for this report kind yet')
+        return 'skipped'
     if smtp is None:
         record(db, report_id, 'not_configured', 'SMTP_HOST is not set')
         return 'not_configured'

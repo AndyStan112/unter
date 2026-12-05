@@ -1,7 +1,9 @@
-"""Surge and incentive report runner with a durable, dashboard-controlled cron schedule.
+"""Report runner with a durable, dashboard-controlled cron schedule per report kind.
 
-Each run reads core through the MCP server only (read-only), never writes to core, and stores its
-report in its own `agent` database. See report.py for the pipeline.
+Two kinds: 'zones' (surge and incentive proposals, report.py) and 'riders' (rider groups and the
+automatic discounts, rider_report.py). Each run reads core through the MCP server only (read-only),
+never writes to core, and stores its report in its own `agent` database. Both kinds share one run at a
+time, the daily run limit and the gap between runs.
 """
 import asyncio
 from contextlib import asynccontextmanager
@@ -22,7 +24,7 @@ agent_logger.disabled = True
 from .auth import BasicAuth
 from .common import connect
 from .migrate import upgrade_database
-from . import outbox, report
+from . import outbox, report, rider_report
 
 UTC = timezone.utc
 MODEL = os.getenv('OPENAI_MODEL', 'gpt-5-nano')
@@ -32,6 +34,9 @@ RUN_TIMEOUT = 100
 MAX_RECIPIENTS = 20
 # Deliberately strict: no spaces, commas, quotes or angle brackets, so an address can't add mail headers.
 EMAIL = re.compile(r'[^@\s,;<>"]+@[^@\s,;<>"]+\.[^@\s,;<>"]+')
+Kind = Literal['zones', 'riders']
+# id and the first cron of each kind's schedule row (the cron is the dashboard's to change).
+KINDS = {'zones': (1, '0 * * * *'), 'riders': (2, '0 8 * * 1')}
 
 
 class Schedule(BaseModel):
@@ -39,7 +44,8 @@ class Schedule(BaseModel):
     timezone: str = Field(default='Europe/Bucharest', max_length=80)
     enabled: bool = False
     # Report settings. Left out (None) keeps the stored value, so older clients don't erase them.
-    window_hours: int | None = Field(default=None, ge=1, le=168)
+    window_hours: int | None = Field(default=None, ge=1, le=168)  # zone report
+    window_days: int | None = Field(default=None, ge=1, le=93)    # rider report
     recipients: list[str] | None = Field(default=None, max_length=MAX_RECIPIENTS)
 
     @field_validator('recipients')
@@ -78,8 +84,9 @@ def next_time(cron, zone, now=None):
 def initialize():
     upgrade_database('agent')
     with connect() as db:
-        db.execute("INSERT INTO schedule (id, cron, timezone, enabled, next_at) VALUES (1,'0 * * * *','Europe/Bucharest',false,%s) ON CONFLICT DO NOTHING",
-                   (next_time('0 * * * *', 'Europe/Bucharest'),))
+        for kind, (row_id, cron) in KINDS.items():
+            db.execute("INSERT INTO schedule (id, kind, cron, timezone, enabled, next_at) VALUES (%s,%s,%s,'Europe/Bucharest',false,%s) "
+                       'ON CONFLICT DO NOTHING', (row_id, kind, cron, next_time(cron, 'Europe/Bucharest')))
         # A killed process cannot complete its in-flight run; do not retry paid calls.
         db.execute("UPDATE runs SET status='interrupted', finished_at=now(), error='Run interrupted; not retried' WHERE status='running' AND started_at < now() - interval '3 minutes'")
 
@@ -87,14 +94,27 @@ def initialize():
 def store_report(db, run_id, source, built, recipients):
     """The report and its report.ready event, in the caller's transaction: never one without the other."""
     report_id = uuid.uuid4()
-    db.execute('INSERT INTO reports (id, run_id, window_from, window_to, report) VALUES (%s,%s,%s,%s,%s::jsonb)',
-               (report_id, run_id, built['window']['from'], built['window']['to'], json.dumps(built, default=str)))
+    db.execute('INSERT INTO reports (id, run_id, window_from, window_to, report, kind) VALUES (%s,%s,%s,%s,%s::jsonb,%s)',
+               (report_id, run_id, built['window']['from'], built['window']['to'], json.dumps(built, default=str),
+                built.get('kind', 'zones')))
     outbox.add(db, 'report.ready', report.ready_event(report_id, run_id, source, built, recipients))
     return report_id
 
 
-async def execute(source):
-    """Session lock spans the paid call; every trigger shares the same budget checks."""
+def builder(kind, settings):
+    """The report module of a kind, and its build() call with that kind's window."""
+    if kind == 'riders':
+        return rider_report, rider_report.build(MODE, MODEL, window_days=settings['window_days'])
+    return report, report.build(MODE, MODEL, window_hours=settings['window_hours'])
+
+
+async def execute(source, kind='zones', slot=False):
+    """Session lock spans the paid call; every trigger and kind shares the same budget checks.
+
+    slot: a scheduled run, which takes its slot (moves next_at on) only once the lock, the gap and an
+    idle agent let it start. A slot that finds the agent busy stays due and runs as soon as it can, so
+    two kinds due at once both run; a slot over the daily limit is used up and skipped.
+    """
     db = connect()
     run_id = uuid.uuid4()
     try:
@@ -106,21 +126,32 @@ async def execute(source):
         count = db.execute("SELECT count(*) AS n FROM runs WHERE started_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'").fetchone()['n']
         recent = db.execute("SELECT count(*) AS n FROM runs WHERE started_at > now() - interval '30 seconds'").fetchone()['n']
         active = db.execute("SELECT count(*) AS n FROM runs WHERE status='running' AND started_at > now() - interval '3 minutes'").fetchone()['n']
-        if count >= MAX_DAILY_RUNS:
-            raise HTTPException(429, 'Daily run limit reached')
-        if recent:
-            raise HTTPException(429, 'Wait 30 seconds between runs')
         if active:
             raise HTTPException(409, 'An agent run is already in progress')
-        db.execute("INSERT INTO runs(id,source,status,mode,model) VALUES (%s,%s,'running',%s,%s)",
-                   (run_id, source, MODE, MODEL))
-        settings = db.execute('SELECT window_hours, recipients FROM report_settings WHERE id=1').fetchone()
+        if recent:
+            raise HTTPException(429, 'Wait 30 seconds between runs')
+        if slot:
+            row = db.execute('SELECT cron, timezone FROM schedule WHERE kind=%s AND enabled AND next_at <= now() FOR UPDATE',
+                             (kind,)).fetchone()
+            if row is None:
+                db.commit()
+                raise HTTPException(409, 'This slot was already taken')  # by another replica, or disabled meanwhile
+            # Skip missed slots; never replay a backlog of paid calls.
+            db.execute('UPDATE schedule SET next_at=%s WHERE kind=%s', (next_time(row['cron'], row['timezone']), kind))
+        if count >= MAX_DAILY_RUNS:
+            db.commit()  # a scheduled slot stays used up
+            raise HTTPException(429, 'Daily run limit reached')
+        db.execute("INSERT INTO runs(id,source,status,mode,model,kind) VALUES (%s,%s,'running',%s,%s,%s)",
+                   (run_id, source, MODE, MODEL, kind))
+        settings = db.execute('SELECT window_hours, window_days, recipients FROM report_settings WHERE kind=%s',
+                              (kind,)).fetchone()
         db.commit()
         try:
-            built, calls = await asyncio.wait_for(report.build(MODE, MODEL, window_hours=settings['window_hours']), RUN_TIMEOUT)
+            module, job = builder(kind, settings)
+            built, calls = await asyncio.wait_for(job, RUN_TIMEOUT)
             report_id = store_report(db, run_id, source, built, settings['recipients'])
             db.execute("UPDATE runs SET status='completed',finished_at=now(),result=%s,tool_calls=%s::jsonb WHERE id=%s",
-                       (report.run_result(report_id, built), json.dumps(calls), run_id))
+                       (module.run_result(report_id, built), json.dumps(calls), run_id))
         except asyncio.CancelledError:
             db.rollback()
             db.execute("UPDATE runs SET status='interrupted',finished_at=now(),error='Run interrupted; not retried' WHERE id=%s", (run_id,))
@@ -142,17 +173,12 @@ async def scheduler():
     while True:
         try:
             with connect() as db:
-                row = db.execute('SELECT * FROM schedule WHERE id=1 FOR UPDATE').fetchone()
-                due = row['enabled'] and row['next_at'] <= datetime.now(UTC)
-                if due:
-                    # Skip missed slots; never replay a backlog of paid calls.
-                    db.execute('UPDATE schedule SET next_at=%s WHERE id=1',
-                               (next_time(row['cron'], row['timezone']),))
-            if due:
+                due = db.execute('SELECT kind FROM schedule WHERE enabled AND next_at <= now() ORDER BY next_at, id').fetchall()
+            for row in due:
                 try:
-                    await execute('schedule')
+                    await execute('schedule', row['kind'], slot=True)
                 except HTTPException:
-                    pass  # Busy/rate-limited slots are skipped, not queued.
+                    pass  # Busy: the slot stays due and is tried again. Over the daily limit: skipped.
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -180,33 +206,38 @@ def health():
     return {'status': 'ok'}
 
 
+# Each endpoint takes ?kind=, and leaving it out means 'zones', so older clients keep working.
+
+
 @app.get('/schedule')
-def get_schedule():
+def get_schedule(kind: Kind = 'zones'):
     with connect() as db:
-        row = db.execute('SELECT s.*, r.window_hours, r.recipients FROM schedule s, report_settings r '
-                         'WHERE s.id=1 AND r.id=1').fetchone()
+        row = db.execute('SELECT s.*, r.window_hours, r.window_days, r.recipients FROM schedule s '
+                         'JOIN report_settings r USING (kind) WHERE s.kind=%s', (kind,)).fetchone()
         return {**row, 'model': MODEL, 'mode': MODE, 'max_daily_runs': MAX_DAILY_RUNS}
 
 
 @app.put('/schedule')
-def save_schedule(value: Schedule):
+def save_schedule(value: Schedule, kind: Kind = 'zones'):
     with connect() as db:
-        db.execute('UPDATE schedule SET cron=%s, timezone=%s, enabled=%s, next_at=%s WHERE id=1',
-                   (value.cron, value.timezone, value.enabled, next_time(value.cron, value.timezone)))
-        db.execute('UPDATE report_settings SET window_hours=coalesce(%s, window_hours), '
-                   'recipients=coalesce(%s, recipients) WHERE id=1', (value.window_hours, value.recipients))
-    return get_schedule()
+        db.execute('UPDATE schedule SET cron=%s, timezone=%s, enabled=%s, next_at=%s WHERE kind=%s',
+                   (value.cron, value.timezone, value.enabled, next_time(value.cron, value.timezone), kind))
+        db.execute('UPDATE report_settings SET window_hours=coalesce(%s, window_hours), window_days=coalesce(%s, window_days), '
+                   'recipients=coalesce(%s, recipients) WHERE kind=%s',
+                   (value.window_hours, value.window_days, value.recipients, kind))
+    return get_schedule(kind)
 
 
 @app.get('/runs')
 def runs():
+    """The 50 newest runs of every kind; each says its kind."""
     with connect() as db:
         return db.execute('SELECT * FROM runs ORDER BY started_at DESC LIMIT 50').fetchall()
 
 
 @app.get('/reports')
-def reports():
-    """The 20 newest reports: whether report.ready reached RabbitMQ (published) and the email delivery state."""
+def reports(kind: Kind = 'zones'):
+    """The 20 newest reports of a kind: whether report.ready reached RabbitMQ (published) and the email delivery state."""
     with connect() as db:
         return db.execute('SELECT r.id, r.run_id, r.created_at, r.window_from, r.window_to, r.report, '
                           "coalesce((SELECT bool_and(o.sent) FROM agent_outbox o WHERE o.payload->>'report_id' = r.id::text), false) AS published, "
@@ -215,8 +246,8 @@ def reports():
                           "coalesce((SELECT json_object_agg(x.proposal_id, json_build_object('status', x.status, "
                           "'core_proposal_id', x.core_proposal_id, 'error', x.error, 'decided_at', x.decided_at)) "
                           "FROM report_decisions x WHERE x.report_id = r.id), '{}'::json) AS decisions "
-                          'FROM reports r LEFT JOIN report_deliveries d ON d.report_id = r.id '
-                          'ORDER BY r.created_at DESC LIMIT 20').fetchall()
+                          'FROM reports r LEFT JOIN report_deliveries d ON d.report_id = r.id WHERE r.kind = %s '
+                          'ORDER BY r.created_at DESC LIMIT 20', (kind,)).fetchall()
 
 
 # Decisions on reported proposals. Called only by the gateway (not forwarded from the browser), which
@@ -292,5 +323,5 @@ def pending_decisions():
 
 
 @app.post('/run')
-async def run():
-    return await execute('manual')
+async def run(kind: Kind = 'zones'):
+    return await execute('manual', kind)

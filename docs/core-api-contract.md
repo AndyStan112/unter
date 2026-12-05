@@ -199,7 +199,7 @@ Events arrive in the order they happened, within a second or two. They can arriv
 | `driver.zone_changed` | `{"driver", "previous_zone"}`. Sent only when a driver moves into another zone, not on every position update |
 | `surge.changed` · `incentive.changed` | `{"surge_rule"}` / `{"incentive"}` |
 | `proposal.created` | the Proposal itself |
-| `report.ready` | Published by the **agent**, not core, from its own outbox (same envelope). The whole report plus `report_id`, `run_id`, `source` (`manual`/`schedule`) and `recipients`. See [surge-incentive-agent-plan.md](surge-incentive-agent-plan.md) |
+| `report.ready` | Published by the **agent**, not core, from its own outbox (same envelope). The whole report plus `report_id`, `run_id`, `source` (`manual`/`schedule`), `recipients` and `kind` (`zones` or `riders`; see [rider-discount-plan.md](rider-discount-plan.md), section 9). See [surge-incentive-agent-plan.md](surge-incentive-agent-plan.md) |
 | `proposal.decided` | `{"proposal"}` |
 | `rider.discount_granted` | `{"discount"}`, the new Discount |
 | `discount.policy_changed` | `{"policy"}`, the new DiscountPolicy version |

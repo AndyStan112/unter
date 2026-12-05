@@ -132,6 +132,7 @@ def test_accepted_login_passes():
 @pytest.mark.parametrize('data, smtp, outcome', [
     (DATA | {'recipients': []}, SMTP, 'skipped'),
     (DATA, None, 'not_configured'),
+    (DATA | {'kind': 'riders'}, SMTP, 'skipped'),  # no rider email layout yet (step 7)
 ])
 async def test_nothing_to_send(data, smtp, outcome):
     db, (send, sent) = FakeDb(), sender()

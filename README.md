@@ -137,11 +137,21 @@ Edit Java sources and run `docker compose up -d --build core` to rebuild that se
   report (the browser only names the proposal). That creates the surge rule or driver
   incentive. **Reject** only records the decision. Each proposal can be decided once;
   expired ones can't be approved.
+- **Rider report** (API only until the dashboard work in
+  [docs/rider-discount-plan.md](docs/rider-discount-plan.md), step 7): `POST /api/run?kind=riders` reads
+  the `rider_snapshot` MCP tool for `window_days` (default 7), runs fixed checks that raise warnings
+  (budget pace, budget blocking, loose tier thresholds, unused win-back discounts, binding caps,
+  reservation slack, policy off), and the model only writes the summary. It proposes nothing: core
+  applies rider discounts on its own. Its settings are `GET`/`PUT /api/schedule?kind=riders`
+  (disabled by default, Mondays 08:00) and its reports are `GET /api/reports?kind=riders`. Without
+  `kind`, these endpoints mean the zone report. The mailer doesn't email rider reports yet.
 - Edit the five-field cron expression, IANA timezone and enabled switch, then save.
   Schedules are stored in the agent's database and start disabled. The Python
   scheduler runs alongside Agno; it polls every five seconds and skips missed slots.
-  A database lock serializes manual and scheduled executions. Changes apply to
-  future slots; disabling does not cancel a run already started.
+  A database lock serializes manual and scheduled executions, of both kinds, and both
+  share the daily run limit and the 30-second gap. A slot that finds another run in progress
+  waits and runs right after it. Changes apply to future slots; disabling does not cancel a
+  run already started.
 - Run history shows trigger source, model, fake/live mode, status, actual tool calls,
   response and safe error category. Inference failures are not retried automatically.
 - **Proposals** shows what is in core, including proposals approved from reports. A test
@@ -186,6 +196,8 @@ uv run --project services/python python scripts/integration.py
 make migrations-check   # fresh, legacy and incremental Alembic upgrades
 make readonly-check     # the MCP server's READER login can't write to core
 make stats-check        # /stats endpoints and MCP tools count a known scenario
+make discount-check     # rider discounts: job, budget, pricing, stats and MCP tools
+make rider-report-check # the agent's rider report, per-kind schedules (fake mode)
 uv run --project services/python python scripts/scan-secrets.py
 ```
 

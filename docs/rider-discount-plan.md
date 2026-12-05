@@ -1,6 +1,6 @@
 # Rider discounts and client reports: implementation plan
 
-Status: **steps 1–5 done (2026-12-05)**, steps 6–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
+Status: **steps 1–6 done (2026-12-05)**, steps 7–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
 risks in section 15.
 
 This plan covers **automatic rider discounts** and a **client report** about them. There are two
@@ -531,6 +531,60 @@ Code changes:
  "explained_by": "model|template", "model": "…", "note": null}
 ```
 
+**As built (step 6):**
+
+- **Migration `agent_0006`:**
+  - `schedule` and `report_settings` get `kind`, unique. The CHECK `id = 1` becomes "id 1 is
+    `zones`, id 2 is `riders`".
+  - The migration adds the `riders` settings row. As for id 1, the agent adds the riders schedule row
+    at start-up (disabled, `0 8 * * 1`, `Europe/Bucharest`), because `next_at` comes from the cron.
+  - `runs.kind` and `reports.kind` are CHECKed to the two kinds, and `reports` has a
+    `(kind, created_at)` index.
+  - A downgrade removes rider reports with their deliveries and decisions. Rider runs stay in the
+    history.
+- **Scheduler:** both kinds' slots can come due in the same minute, for example on Monday at 08:00.
+  So a scheduled run takes its slot (moves `next_at` on) only once it can start: the lock is free,
+  no run is in progress and the 30-second gap has passed. Until then the slot stays due and is
+  tried again every 5 seconds. A slot over the daily limit is used up and skipped, as before. This
+  changes one thing for the zone report: a slot that finds a manual run in progress now runs right
+  after it instead of being skipped.
+- **Endpoints:**
+  - `GET`/`PUT /schedule?kind=`: `window_days` (1–93) is the rider report's window, and
+    `window_hours` stays the zone report's.
+  - `POST /run?kind=`.
+  - `GET /reports?kind=`: without `kind` it lists zone reports only, so the current dashboard never
+    gets a rider report before step 7.
+  - `GET /runs` lists both kinds, and each run has its `kind`.
+  - An unknown kind is a 422.
+- **Events:** `report.ready` always carries `kind`. Zone reports don't have it in their own JSON.
+- **Mailer:** until step 7 it records rider reports as `skipped` ("no email layout for this report
+  kind yet").
+- **Checks (`rider_checks.py`):**
+  - The limits are in `Limits`.
+  - `loose_thresholds` needs at least 20 riders last month, and `cap_binding` at least 20 discounted
+    trips of a kind. `cap_binding` can fire once per kind.
+  - `reservation_slack` compares this month's projected spend with what this month reserves.
+    Ended grants keep only what they used, so last month's reserved and spent are nearly equal.
+  - `policy_off` fires when the policy is disabled and there are riders eligible for win-back or
+    Tier 1/2 riders from last month.
+- **Summary:** the model gets the totals, the policy and the warnings, and its summary is kept if it
+  isn't blank and is at most 2000 characters. The template states the rider groups, last month's
+  tiers, the grants and discount cost in the window, the budget and the warnings.
+- **Tested:**
+  - `tests/test_rider_checks.py`: each warning on both sides of its limit, the metrics, the order.
+  - `tests/test_rider_report.py`: fake mode, model text kept, fallback for blank, too long and
+    failing answers, and the real Agno call against a fake endpoint.
+  - `tests/test_agent_kinds.py`: endpoints by kind, unknown kinds, each kind's builder and window,
+    the stored kind and event, and no decisions on a rider report.
+  - `tests/test_mailer.py`: rider reports are skipped.
+  - `check-migrations.py`: both settings rows after fresh and legacy upgrades, existing rows
+    unchanged, and `agent_0006` down and up again with a rider report in place.
+  - `scripts/rider-report-check.py` (`make rider-report-check`, in CI), on a fake-mode stack:
+    - the riders row's defaults, and bad kinds and windows
+    - a manual rider run whose numbers match `core`, with the warnings recomputed
+    - `report.ready` with `kind: "riders"`, the mailer's skip, and no decisions
+    - a zone slot and a rider slot due in the same minute both run
+
 ### 9.3 Mailer and dashboard
 
 - **Mailer (`report_email.py`):**
@@ -689,7 +743,8 @@ has riders in every group.
      - `tests/test_mcp_read_only.py` and `integration.py` list the 12 reviewed read-only tools.
      - `discount-check.py` runs all five rider tools inside the MCP container (`READER` login)
        against the real `core`, and compares them with the endpoints.
-6. **Agent:** `agent_0006`, per-kind schedule and settings, `rider_checks.py`, `rider_report.py`.
+6. ✅ **Agent** (done 2026-12-05): `agent_0006`, per-kind schedule and settings, `rider_checks.py`,
+   `rider_report.py`. Section 9.2 has the as-built notes and the tests.
 7. **Mailer and dashboard**, including the Discounts page.
 8. **Rider app and push** (section 6).
 9. **Docs and deployment** (section 11).

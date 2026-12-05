@@ -79,6 +79,7 @@ Current Alembic revisions:
 | agent | `agent_0003` | `report_deliveries` (written by the mailer, which uses the agent login) |
 | agent | `agent_0004` | `report_decisions` (approve/reject per reported proposal) |
 | agent | `agent_0005` | approval recovery failure state and error details |
+| agent | `agent_0006` | report kinds: `kind` on `schedule`, `report_settings` (a `riders` row, id 2), `runs` and `reports`; `report_settings.window_days`. Downgrading removes rider reports and their deliveries and decisions |
 | activity | `activity_0002` | VAPID identity, subscriptions and push delivery queue |
 | activity | `activity_0001` | `activity` (adopts the original table) |
 
