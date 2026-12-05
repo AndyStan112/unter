@@ -15,7 +15,7 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
       method,
       credentials: 'same-origin',
       cache: 'no-store',
-      signal: AbortSignal.timeout(path === 'run' ? 120000 : 15000),
+      signal: AbortSignal.timeout(/^run(\?|$)/.test(path) ? 120000 : 15000),
       headers: { 'Content-Type': 'application/json', 'X-Unter-Request': '1' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });

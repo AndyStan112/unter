@@ -84,7 +84,7 @@ def test_template_summary_states_the_totals_and_the_warnings():
     assert text.startswith('200 riders: 100 active, 20 at risk, 15 eligible for a win-back discount, 25 gone.')
     assert 'Last month 100 riders rode; 20 reached Tier 1 and 10 Tier 2.' in text
     assert 'In the last 7 days: 6 win-back and 30 loyalty discounts granted, 50 discounted trips costing 100.00 RON.' in text
-    assert "300.00 RON spent and 4500.00 RON reserved of 5000.00 RON, 3500.00 RON left." in text
+    assert "300.00 RON spent and 4,500.00 RON reserved of 5,000.00 RON, 3,500.00 RON left." in text
     assert 'Discounts are switched off.' in text
     assert text.endswith('Warnings: the monthly budget is filling up; discounts are switched off while riders qualify.')
     assert rider_report.template_summary(QUIET, []).endswith('No warnings.')

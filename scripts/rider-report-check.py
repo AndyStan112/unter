@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Rider report (rider-discount-plan.md, step 6) on a running fake-mode stack, through the gateway.
 
-Checks the per-kind settings, a manual rider report run and what it stores, its report.ready event,
-the mailer skipping it, that it has no proposals to decide, and that a zone slot and a rider slot due
-at the same minute both run. Restores both schedules afterwards.
+Checks the per-kind settings, a manual rider report run and what it stores, its report.ready event and
+email delivery, that it has no proposals to decide, the dashboard's Discounts page and its policy and
+budget reads and saves through the gateway, and that a zone slot and a rider slot due at the same minute
+both run. Restores both schedules afterwards (a saved policy stays as a new, identical version).
 """
 import asyncio
 import os
@@ -37,12 +38,14 @@ async def main():
         try:
             await settings(client, zones)
             await manual_run(client)
+            await discounts_page(client)
             await both_slots(client)
         finally:
             for kind, previous in (('zones', zones), ('riders', riders)):
                 await client.put('/api/schedule', params={'kind': kind}, json={k: previous[k] for k in SCHEDULE_FIELDS})
     print('PASS: per-kind schedule and settings, rider report run (rider_snapshot, warnings recomputed, numbers from core), '
-          'report.ready with kind riders, mailer skip, no decisions, zone and rider slots due together both run')
+          'report.ready with kind riders, email delivery, no decisions, Discounts page policy and budget through the '
+          'gateway, zone and rider slots due together both run')
 
 
 async def settings(client, zones):
@@ -101,11 +104,32 @@ async def manual_run(client):
         rows = (await client.get('/api/reports', params={'kind': 'riders'})).json()
         found = next(r for r in rows if r['id'] == report_id)
         return found if found['delivery'] else None
-    row = await wait_for(delivery, 'the mailer recorded no outcome for the rider report')
-    assert row['published'] and row['delivery']['status'] == 'skipped', row['delivery']
-    assert 'report kind' in row['delivery']['last_error']
+    async def delivered():
+        row = await delivery()
+        return row if row and row['delivery']['status'] in ('sent', 'not_configured') else None
+    row = await wait_for(delivered, 'the mailer recorded no final outcome for the rider report')
+    assert row['published'], row
+    if row['delivery']['status'] == 'sent':  # with Mailpit (compose.dev.yaml)
+        async with httpx.AsyncClient(timeout=5) as mailpit:
+            found = (await mailpit.get('http://localhost:8025/api/v1/search', params={'query': 'to:ops@example.com'})).json()
+        assert any(m['Subject'].startswith('Unter rider report') for m in found['messages']), 'rider email not in Mailpit'
     decided = await client.post(f'/api/reports/{report_id}/decisions', json={'proposal_id': 'Iosefin:surge', 'decision': 'approved'})
     assert decided.status_code == 404, 'a rider report has no proposals to decide'
+
+
+async def discounts_page(client):
+    """What the Discounts page does: read the policy and the budget, save a version, show core's refusals."""
+    assert (await client.get('/discounts')).status_code == 200, 'the dashboard route is served'
+    policy = (await client.get('/api/discount-policy')).json()
+    stats = (await client.get('/api/stats/discounts')).json()
+    assert {'budget', 'reserved', 'spent', 'remaining', 'projected_spend'} <= set(stats['budget']['this_month'])
+    body = {k: v for k, v in policy.items() if k not in ('id', 'created_at')}
+    bad = await client.put('/api/discount-policy', json=body | {'tier2_spend_ron': body['tier1_spend_ron']})
+    assert bad.status_code == 400 and 'tier2_spend_ron' in bad.json()['message'], bad.text
+    saved = await client.put('/api/discount-policy', json=body)
+    assert saved.status_code == 200 and saved.json()['id'] > policy['id'], saved.text
+    assert {k: v for k, v in saved.json().items() if k not in ('id', 'created_at')} == body
+    assert (await client.get('/api/discount-policy')).json()['id'] == saved.json()['id']
 
 
 async def both_slots(client):

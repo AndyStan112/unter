@@ -11,19 +11,27 @@ import { api, errorMessage } from '../services/api';
 import { useOnline } from './useOnline';
 import type {
   ActivityEvent,
+  DiscountPolicy,
+  DiscountStats,
   Observation,
   Proposal,
   Report,
+  ReportKind,
+  RiderReport,
   Run,
   Schedule,
 } from '../types/dashboard';
 interface DashboardData {
-  schedule: Schedule | null;
+  schedules: Record<ReportKind, Schedule | null>;
   observations: Observation[];
+  /** Zone reports. */
   reports: Report[];
+  riderReports: RiderReport[];
   runs: Run[];
   activity: ActivityEvent[];
   proposals: Proposal[];
+  policy: DiscountPolicy | null;
+  discountStats: DiscountStats | null;
 }
 interface DashboardContextValue extends DashboardData {
   loading: boolean;
@@ -33,16 +41,30 @@ interface DashboardContextValue extends DashboardData {
   clearMessage: () => void;
   refresh: () => Promise<void>;
   execute: (action: () => Promise<unknown>, success?: string) => Promise<boolean>;
-  runReport: () => Promise<boolean>;
+  runReport: (kind?: ReportKind) => Promise<boolean>;
 }
 const initial: DashboardData = {
-  schedule: null,
+  schedules: { zones: null, riders: null },
   observations: [],
   reports: [],
+  riderReports: [],
   runs: [],
   activity: [],
   proposals: [],
+  policy: null,
+  discountStats: null,
 };
+// What each part of the data is read from; the agent's endpoints take ?kind= (none means zones).
+const SOURCES = [
+  ['observations', 'observations'],
+  ['reports', 'reports'],
+  ['riderReports', 'reports?kind=riders'],
+  ['runs', 'runs'],
+  ['activity', 'activity'],
+  ['proposals', 'proposals'],
+  ['policy', 'discount-policy'],
+  ['discountStats', 'stats/discounts'],
+] as const;
 const Context = createContext<DashboardContextValue | null>(null);
 export function DashboardProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState(initial),
@@ -59,14 +81,16 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       return;
     }
     try {
-      const schedule = await api<Schedule>('schedule');
-      if (mounted.current) setData((old) => ({ ...old, schedule }));
-      const paths = ['observations', 'reports', 'runs', 'activity', 'proposals'] as const;
+      const [zones, riders] = await Promise.all([
+        api<Schedule>('schedule'),
+        api<Schedule>('schedule?kind=riders'),
+      ]);
+      if (mounted.current) setData((old) => ({ ...old, schedules: { zones, riders } }));
       await Promise.all(
-        paths.map(async (path) => {
+        SOURCES.map(async ([key, path]) => {
           try {
-            const rows = await api<DashboardData[typeof path]>(path);
-            if (mounted.current) setData((old) => ({ ...old, [path]: rows }));
+            const rows = await api<DashboardData[typeof key]>(path);
+            if (mounted.current) setData((old) => ({ ...old, [key]: rows }));
           } catch (error) {
             if (mounted.current) setMessage(errorMessage(error));
           }
@@ -115,12 +139,17 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       setBusy(false);
     }
   }
-  const runReport = () =>
-    execute(async () => {
-      const run = await api<Run>('run', 'POST');
-      if (run.status !== 'completed')
-        throw new Error(run.error || `Report ${run.status}. See execution history.`);
-    }, 'Report ready. Review the proposals before approving any changes.');
+  const runReport = (kind: ReportKind = 'zones') =>
+    execute(
+      async () => {
+        const run = await api<Run>(kind === 'zones' ? 'run' : `run?kind=${kind}`, 'POST');
+        if (run.status !== 'completed')
+          throw new Error(run.error || `Report ${run.status}. See execution history.`);
+      },
+      kind === 'zones'
+        ? 'Report ready. Review the proposals before approving any changes.'
+        : 'Rider report ready. Read the warnings; discounts change only on the Discounts page.',
+    );
   return (
     <Context.Provider
       value={{

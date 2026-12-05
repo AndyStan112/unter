@@ -1,13 +1,22 @@
-import { Box, Card, CardContent, Stack, Typography } from '@mui/material';
+import { Box, Button, Card, CardContent, Stack, Typography } from '@mui/material';
 import AutoAwesomeRounded from '@mui/icons-material/AutoAwesomeRounded';
+import LocalOfferRounded from '@mui/icons-material/LocalOfferRounded';
+import { Link } from 'react-router';
+import { ron, warningTitle } from '../../services/discounts';
 import { useDashboard } from '../../hooks/DashboardProvider';
 import { PageHeading } from '../../components/common/PageHeading';
 import { DataTable } from '../../components/common/DataTable';
 import { EmptyState } from '../../components/common/EmptyState';
 import { RunReportButton } from '../../components/common/RunReportButton';
 export default function OverviewPage() {
-  const { observations, reports, schedule } = useDashboard();
-  const latest = reports[0];
+  const { observations, reports, riderReports, schedules, discountStats } = useDashboard();
+  const schedule = schedules.zones;
+  const latest = reports[0],
+    riders = riderReports[0];
+  const automation = (['zones', 'riders'] as const)
+    .filter((kind) => schedules[kind]?.enabled)
+    .map((kind) => (kind === 'zones' ? 'Zones' : 'Riders'));
+  const thisMonth = discountStats?.budget.this_month;
   const open = latest?.report.proposals.filter(
     (p) => !latest.decisions?.[p.id] && Date.parse(p.params.ends_at) > Date.now(),
   ).length;
@@ -17,11 +26,22 @@ export default function OverviewPage() {
       value: observations.length || '—',
       note: 'Connected through the core API',
     },
-    { label: 'Awaiting your decision', value: open ?? '—', note: 'Proposals in the latest report' },
+    {
+      label: 'Awaiting your decision',
+      value: open ?? '—',
+      note: 'Proposals in the latest zone report',
+    },
+    {
+      label: 'Rider warnings',
+      value: riders ? riders.report.warnings.length : '—',
+      note: 'In the latest rider report',
+    },
     {
       label: 'Automation',
-      value: schedule ? (schedule.enabled ? 'On' : 'Paused') : '—',
-      note: schedule?.enabled ? schedule.cron : 'You choose when reports run',
+      value: schedule ? (automation.length ? 'On' : 'Paused') : '—',
+      note: automation.length
+        ? `Scheduled: ${automation.join(', ')}`
+        : 'You choose when reports run',
     },
   ];
   return (
@@ -29,12 +49,16 @@ export default function OverviewPage() {
       <PageHeading
         eyebrow="The control room"
         title="Where demand meets supply."
-        description="Zone metrics, surge and incentive reports, and your decisions. One connected workspace."
+        description="Zone metrics, surge and incentive reports, rider discounts, and your decisions. One connected workspace."
       />
       <Box
         sx={{
           display: 'grid',
-          gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, minmax(0, 1fr))' },
+          gridTemplateColumns: {
+            xs: '1fr',
+            sm: 'repeat(2, minmax(0, 1fr))',
+            lg: 'repeat(4, minmax(0, 1fr))',
+          },
           gap: 2,
           mb: 3,
         }}
@@ -101,6 +125,37 @@ export default function OverviewPage() {
           </CardContent>
         </Card>
       </Box>
+      <Card sx={{ mt: 3 }}>
+        <CardContent sx={{ p: 3 }}>
+          <Stack spacing={2} alignItems="flex-start">
+            <LocalOfferRounded color="primary" sx={{ fontSize: 32 }} />
+            <Typography variant="overline">Riders and discounts</Typography>
+            <Typography variant="body2" color="text.secondary">
+              {riders?.report.summary ||
+                'Run a rider report to see rider groups, the discounts granted and the budget.'}
+            </Typography>
+            {!!riders?.report.warnings.length && (
+              <Typography variant="body2">
+                Warnings: {riders.report.warnings.map(warningTitle).join('; ')}.
+              </Typography>
+            )}
+            {thisMonth && (
+              <Typography variant="caption" color="text.secondary">
+                Discount budget this month: {ron(thisMonth.spent)} spent, {ron(thisMonth.reserved)}{' '}
+                reserved, {ron(thisMonth.remaining)} left of {ron(thisMonth.budget)}.
+              </Typography>
+            )}
+            <Stack direction="row" gap={1} flexWrap="wrap">
+              <Button component={Link} to="/reports?kind=riders">
+                Rider reports
+              </Button>
+              <Button component={Link} to="/discounts">
+                Discount policy
+              </Button>
+            </Stack>
+          </Stack>
+        </CardContent>
+      </Card>
     </>
   );
 }

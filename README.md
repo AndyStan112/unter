@@ -137,14 +137,17 @@ Edit Java sources and run `docker compose up -d --build core` to rebuild that se
   report (the browser only names the proposal). That creates the surge rule or driver
   incentive. **Reject** only records the decision. Each proposal can be decided once;
   expired ones can't be approved.
-- **Rider report** (API only until the dashboard work in
-  [docs/rider-discount-plan.md](docs/rider-discount-plan.md), step 7): `POST /api/run?kind=riders` reads
+- **Rider report** (**Run rider report now** under Schedule & runs; **Reports → Riders**): it reads
   the `rider_snapshot` MCP tool for `window_days` (default 7), runs fixed checks that raise warnings
   (budget pace, budget blocking, loose tier thresholds, unused win-back discounts, binding caps,
   reservation slack, policy off), and the model only writes the summary. It proposes nothing: core
-  applies rider discounts on its own. Its settings are `GET`/`PUT /api/schedule?kind=riders`
-  (disabled by default, Mondays 08:00) and its reports are `GET /api/reports?kind=riders`. Without
-  `kind`, these endpoints mean the zone report. The mailer doesn't email rider reports yet.
+  applies rider discounts on its own (see [docs/rider-discount-plan.md](docs/rider-discount-plan.md)).
+  It has its own schedule (disabled by default, Mondays 08:00) and recipients, and its own email
+  layout. The API is `POST /api/run?kind=riders`, `GET`/`PUT /api/schedule?kind=riders` and
+  `GET /api/reports?kind=riders`; without `kind`, these endpoints mean the zone report.
+- **Discounts** shows this month's discount budget (budget, reserved, spent, remaining, projected)
+  and the discount policy. Saving asks for confirmation with the old and new values, then creates a
+  new policy version in core (`PUT /api/discount-policy`). Grants already made keep their terms.
 - Edit the five-field cron expression, IANA timezone and enabled switch, then save.
   Schedules are stored in the agent's database and start disabled. The Python
   scheduler runs alongside Agno; it polls every five seconds and skips missed slots.
@@ -218,11 +221,13 @@ For deterministic map providers during integration checks:
 COMPOSE_FILE=compose.yaml:compose.test.yaml AGENT_MODE=fake docker compose up -d --build
 COMPOSE_FILE=compose.yaml:compose.test.yaml make ride-check
 BROWSER=chromium-browser uv run --project services/python python scripts/ride-browser-check.py
+BROWSER=chromium-browser uv run --project services/python python scripts/dashboard-browser-check.py
 ```
 
 These checks create profiles, trips, reports and rules. Use an isolated stack with scheduling
 disabled and other drivers offline. `compose.test.yaml` is test-only and is never deployed.
-The browser check exercises address selection, estimated fare, road guidance, the full ride lifecycle,
+The dashboard browser check opens the rider pages (overview, rider reports, both schedules) and saves
+a discount policy through its confirmation, then restores the values it changed. The ride browser check exercises address selection, estimated fare, road guidance, the full ride lifecycle,
 mock earnings/history, mobile layout, reload recovery and service-worker cache isolation.
 
 ## Concurrent market simulation

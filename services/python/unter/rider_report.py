@@ -51,7 +51,7 @@ async def read_snapshot(start: datetime, end: datetime) -> dict:
 
 
 def ron(value) -> str:
-    return f'{float(value or 0):.2f} RON'
+    return f'{float(value or 0):,.2f} RON'
 
 
 def template_summary(snapshot: dict, warnings: list[dict]) -> str:

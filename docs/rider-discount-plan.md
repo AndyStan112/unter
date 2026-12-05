@@ -1,6 +1,6 @@
 # Rider discounts and client reports: implementation plan
 
-Status: **steps 1–6 done (2026-12-05)**, steps 7–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
+Status: **steps 1–7 done (2026-12-05)**, steps 8–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
 risks in section 15.
 
 This plan covers **automatic rider discounts** and a **client report** about them. There are two
@@ -599,6 +599,52 @@ Code changes:
   - **New Discounts page:** the policy form (`PUT /api/discount-policy`, with a confirmation
     showing old and new values), plus this month's budget: budget, reserved, spent, remaining.
 
+**As built (step 7):**
+
+- **Email:** the rider layout is in `rider_email.py`, and `report_email.build_message` picks it by
+  `kind`.
+  - Subject: "Unter rider report, 05 Dec 2026 08:00 UTC: 2 warning(s)" (or "no warnings"), plus
+    "[manual run]", in the same form as the zone subject.
+  - Warnings show their numbers in plain words: shares as percentages, money in RON.
+  - The email ends by saying there is nothing to approve and that the policy changes on the
+    Discounts page.
+  - The mailer no longer skips rider reports.
+- **Dashboard:**
+  - **Reports:** Zones and Riders tabs, kept in the URL (`/reports?kind=riders`). The rider card
+    shows the summary, the warnings, key figures and the policy version. The tables (spend by
+    month, discounted trips, win-back outcome, budget) are folded away. It has no approve or reject
+    buttons.
+  - **Overview:** a rider warnings tile, the latest rider report's summary and warnings, and this
+    month's discount budget.
+  - **Schedule & runs:** one block per kind, each with its run button, cron, window (hours for
+    zones, days for riders) and recipients. The run history shows each run's kind.
+  - **Discounts (`/discounts`):**
+    - This month's budget, with the share reserved.
+    - The policy form in three groups: budget, win-back, loyalty.
+    - The browser checks the same limits as core, including the two that depend on other fields
+      (win-back max days, Tier 2 above Tier 1), so mistakes are named before saving. Core stays the
+      authority, and its message is shown if it refuses.
+    - The confirmation lists each changed field, old → new.
+  - The dashboard reads the policy (`/api/discount-policy`) and the budget (`/api/stats/discounts`)
+    through the gateway, which calls core with the service login. Neither call goes through the
+    agent.
+- **Tested:**
+  - `tests/test_mailer.py`: the rider layout (escaped, warnings, tables, policy, no approval text)
+    and rider reports sent.
+  - `frontend/src/services/discounts.test.ts`: every policy limit, the change list, warning text.
+  - `frontend/src/components/riders/RiderReportCard.test.tsx`: summary, warnings, figures, and no
+    approve or reject buttons.
+  - `tests/test_frontend.py`: `/discounts` is served.
+  - `rider-report-check.py` now checks:
+    - the rider report's email delivery
+    - the `/discounts` route
+    - a policy refused by core with the field named, and a saved version
+  - `scripts/dashboard-browser-check.py` (needs a browser, not in CI, like `ride-browser-check.py`):
+    - the overview, rider reports with no approve or reject buttons, and both schedules
+    - on the Discounts page, a limit named before saving, the confirmation's old → new values, and
+      the saved version
+    - screenshots in `.local/`
+
 ---
 
 ## 10. Privacy
@@ -745,7 +791,8 @@ has riders in every group.
        against the real `core`, and compares them with the endpoints.
 6. ✅ **Agent** (done 2026-12-05): `agent_0006`, per-kind schedule and settings, `rider_checks.py`,
    `rider_report.py`. Section 9.2 has the as-built notes and the tests.
-7. **Mailer and dashboard**, including the Discounts page.
+7. ✅ **Mailer and dashboard** (done 2026-12-05), including the Discounts page. Section 9.3 has the
+   as-built notes and the tests.
 8. **Rider app and push** (section 6).
 9. **Docs and deployment** (section 11).
 

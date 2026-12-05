@@ -10,8 +10,11 @@ import {
   Chip,
   Divider,
   Stack,
+  Tab,
+  Tabs,
   Typography,
 } from '@mui/material';
+import { useSearchParams } from 'react-router';
 import ExpandMoreRounded from '@mui/icons-material/ExpandMoreRounded';
 import { useDashboard } from '../../hooks/DashboardProvider';
 import { PageHeading } from '../../components/common/PageHeading';
@@ -19,9 +22,10 @@ import { EmptyState } from '../../components/common/EmptyState';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { DataTable, type Column } from '../../components/common/DataTable';
 import { StatusChip } from '../../components/common/StatusChip';
-import { amount, date, percent } from '../../services/format';
+import { amount, date, deliveryLabel, percent } from '../../services/format';
 import { api } from '../../services/api';
-import type { Proposal, Report, ZoneMetrics } from '../../types/dashboard';
+import { RiderReportCard } from '../../components/riders/RiderReportCard';
+import type { Proposal, Report, ReportKind, ZoneMetrics } from '../../types/dashboard';
 const metricColumns: Column<ZoneMetrics>[] = [
   { label: 'Zone', render: (z) => z.zone },
   { label: 'Requests', render: (z) => z.requests },
@@ -36,14 +40,6 @@ const metricColumns: Column<ZoneMetrics>[] = [
   { label: 'Drivers now', render: (z) => z.supply_now?.available ?? '—' },
   { label: 'Demand / supply', render: (z) => z.demand_supply_ratio ?? '—' },
 ];
-const deliveryLabels: Record<string, string> = {
-  sent: 'Emailed',
-  sending: 'Sending email',
-  failed: 'Email failed, retrying',
-  parked: 'Email failed',
-  skipped: 'No recipients',
-  not_configured: 'Email not configured',
-};
 const decisionLabels: Record<string, string> = {
   applied: 'Approved · rule active',
   created: 'Created in core · approve under Proposals',
@@ -82,15 +78,7 @@ function ReportCard({ row }: { row: Report }) {
                 }
                 variant="outlined"
               />
-              <StatusChip
-                label={
-                  row.delivery
-                    ? deliveryLabels[row.delivery.status] || row.delivery.status
-                    : row.published
-                      ? 'Published'
-                      : 'Publishing…'
-                }
-              />
+              <StatusChip label={deliveryLabel(row)} />
             </Stack>
           </Stack>
           <Typography>{report.summary}</Typography>
@@ -201,21 +189,43 @@ function ReportCard({ row }: { row: Report }) {
     </Card>
   );
 }
+const headings: Record<ReportKind, { eyebrow: string; title: string; description: string }> = {
+  zones: {
+    eyebrow: 'Human in the loop',
+    title: 'Proposals, with their reasons.',
+    description:
+      'Review surge rates and driver bonuses. The agent proposes; you decide what takes effect.',
+  },
+  riders: {
+    eyebrow: 'Riders and discounts',
+    title: 'How riders and discounts are doing.',
+    description:
+      'Rider groups, discounts granted and used, and the budget. Discounts apply automatically within the policy; warnings point to what may need a change on the Discounts page.',
+  },
+};
 export default function ReportsPage() {
-  const { reports } = useDashboard();
+  const { reports, riderReports } = useDashboard();
+  const [params, setParams] = useSearchParams();
+  const kind: ReportKind = params.get('kind') === 'riders' ? 'riders' : 'zones';
+  const rows = kind === 'riders' ? riderReports : reports;
   return (
     <>
-      <PageHeading
-        eyebrow="Human in the loop"
-        title="Proposals, with their reasons."
-        description="Review surge rates and driver bonuses. The agent proposes; you decide what takes effect."
-      />
+      <PageHeading {...headings[kind]} />
+      <Tabs
+        value={kind}
+        onChange={(_, value: ReportKind) => setParams(value === 'zones' ? {} : { kind: value })}
+        sx={{ mb: 3 }}
+      >
+        <Tab value="zones" label="Zones" />
+        <Tab value="riders" label="Riders" />
+      </Tabs>
       <Stack spacing={3}>
-        {reports.length ? (
-          reports.map((row) => <ReportCard key={row.id} row={row} />)
-        ) : (
-          <EmptyState>No reports yet. Run one from Overview or set a schedule.</EmptyState>
+        {!rows.length && (
+          <EmptyState>No reports yet. Run one from Schedule & runs or set a schedule.</EmptyState>
         )}
+        {kind === 'riders'
+          ? riderReports.map((row) => <RiderReportCard key={row.id} row={row} />)
+          : reports.map((row) => <ReportCard key={row.id} row={row} />)}
       </Stack>
     </>
   );

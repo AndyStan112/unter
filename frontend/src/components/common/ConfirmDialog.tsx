@@ -25,7 +25,7 @@ export function ConfirmDialog({
     <Dialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="xs">
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
-        <DialogContentText>{children}</DialogContentText>
+        <DialogContentText component="div">{children}</DialogContentText>
       </DialogContent>
       <DialogActions sx={{ p: 2 }}>
         <Button disabled={busy} onClick={onClose}>
