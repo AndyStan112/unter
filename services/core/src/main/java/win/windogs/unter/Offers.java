@@ -19,6 +19,7 @@ public class Offers {
 
     public record Offer(UUID id, UUID tripId, UUID driverId, String status, Instant createdAt, Instant expiresAt, Instant respondedAt) {}
     public record OfferEvent(Trip trip, Offer offer) {}
+    /** estimatedPrice is what the driver would earn: the fare before any rider discount. */
     public record DriverOffer(Offer offer, Trip trip, BigDecimal estimatedPrice) {}
 
     static Offer map(ResultSet rs, int row) throws SQLException {

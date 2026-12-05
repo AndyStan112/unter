@@ -132,6 +132,22 @@ public class Discounts {
         } catch (JsonProcessingException e) { throw new IllegalStateException("Stored basis is not JSON",e); }
     }
 
+    /** A grant the rider can use now, with the uses it has left. */
+    public record RiderDiscount(UUID id, String kind, Integer tier, BigDecimal percent, BigDecimal maxDiscount, int maxTrips,
+                                int tripsLeft, Instant startsAt, Instant endsAt) {}
+
+    /** The rider's usable discounts, ending soonest first. A trip uses only the largest one for its fare. */
+    @GetMapping("/riders/{id}/discounts")
+    public List<RiderDiscount> riderDiscounts(@PathVariable UUID id) {
+        if (db.queryForObject("SELECT count(*) FROM riders WHERE id=?",Integer.class,id)==0) throw Errors.notFound("Rider");
+        return db.query("""
+                SELECT * FROM rider_discount_uses
+                WHERE rider_id=? AND starts_at <= now() AND ends_at > now() AND uses < max_trips ORDER BY ends_at, id""",
+                (rs,i)->new RiderDiscount(rs.getObject("id",UUID.class),rs.getString("kind"),rs.getObject("tier",Integer.class),
+                        rs.getBigDecimal("percent"),rs.getBigDecimal("max_discount"),rs.getInt("max_trips"),
+                        rs.getInt("max_trips")-rs.getInt("uses"),Rows.time(rs,"starts_at"),Rows.time(rs,"ends_at")),id);
+    }
+
     // ---- The job ----
 
     @Scheduled(fixedDelayString="${unter.discount-interval-seconds:600}",initialDelayString="${unter.discount-initial-delay-seconds:30}",timeUnit=TimeUnit.SECONDS)

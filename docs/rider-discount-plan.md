@@ -1,6 +1,6 @@
 # Rider discounts and client reports: implementation plan
 
-Status: **steps 1–2 done (2026-12-05)**, steps 3–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
+Status: **steps 1–3 done (2026-12-05)**, steps 4–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
 risks in section 15.
 
 This plan covers **automatic rider discounts** and a **client report** about them. There are two
@@ -646,7 +646,25 @@ has riders in every group.
        - a disabled policy
      - `readonly-check` now also covers the two new write endpoints.
      - The events reach the worker through RabbitMQ.
-3. **Pricing:** `Dispatch.accept`, `/ride-plan`, `GET /riders/{id}/discounts`, the trip JSON fields.
+3. ✅ **Pricing** (done 2026-12-05): `Dispatch.accept`, `/ride-plan`, `GET /riders/{id}/discounts`,
+   the trip JSON fields.
+   - **One place picks the discount:** `Pricing.bestDiscount` chooses it, and both acceptance and the
+     estimate use it. The best discount is the largest one on this fare; on a tie, the one ending
+     first.
+   - **The driver's offer** (`estimated_price`) stays the fare before discount, which is what the
+     driver earns.
+   - **`/ride-plan`** takes an optional `rider_id` and returns `400 unknown_rider` for an unknown
+     rider. Without it, nothing changes for current clients.
+   - **`GET /riders/{id}/discounts`** returns the terms and `trips_left`, but no ready-made text. The
+     rider app (step 8) writes the label, so `core` holds no user-facing text.
+   - **Tested:** `discount-check.py` books real rides through the API and checks:
+     - the estimate with and without a rider, and an unknown rider
+     - the price fixed on acceptance (12.50 RON fare, 15 % = 1.88 RON off, rider pays 10.62)
+     - the driver paid 12.50
+     - a ride cancelled after acceptance gives its use back
+     - no discount after the last use
+     - the larger of two discounts is chosen
+     - the per-trip cap
 4. **Stats endpoints** and `discount-check.py`.
 5. **MCP tools** (section 8).
 6. **Agent:** `agent_0006`, per-kind schedule and settings, `rider_checks.py`, `rider_report.py`.

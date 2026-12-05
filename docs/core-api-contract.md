@@ -27,7 +27,7 @@
 1. The rider requests a trip. `core` looks for the **nearest AVAILABLE driver whose position was updated in the last 2 minutes** and offers them the trip.
 2. The driver has **30 seconds** to accept. If they reject, don't answer, or go offline, the trip is offered to the next nearest driver. A driver is never offered the same trip twice.
 3. If no driver takes the trip within **2 minutes**, it becomes `UNMATCHED`.
-4. On accept, the price is fixed: **(5.00 RON + 2.50 RON per booked road km, with a labelled straight-line fallback when routing is unavailable) × the pickup zone's surge** (1.0 without surge).
+4. On accept, the price is fixed: **(5.00 RON + 2.50 RON per booked road km, with a labelled straight-line fallback when routing is unavailable) × the pickup zone's surge** (1.0 without surge), **minus the rider's best discount**: its percentage of that fare, rounded half up to 0.01 RON and at most its cap. The trip records `fare_before_discount`, `discount_amount` and `discount_id`. The driver earns the whole fare, and the platform pays the discount. A cancelled or unmatched trip gives its use back.
 5. At acceptance, core also snapshots the newest active pickup-zone incentive. The passenger fare excludes it.
 6. The driver picks up, then completes the trip, and is `AVAILABLE` again. Completion atomically records
    the fare + locked bonus in `driver_earnings` with `payment_status=mock_settled`. Repeated completion
@@ -91,7 +91,8 @@ A rider can have only one open trip at a time.
 | Call | Body | Returns |
 |---|---|---|
 | `POST /riders` | `{"name"}` | `201` the new Rider |
-| `POST /ride-plan` | `{"pickup", "dropoff"}` | Road geometry, distance, duration, steps, estimated fare, surge and mock payment mode; explicit fallback warning when unavailable |
+| `POST /ride-plan` | `{"pickup", "dropoff", "rider_id"?}` | Road geometry, distance, duration, steps, estimated fare, surge and mock payment mode; explicit fallback warning when unavailable. With `rider_id`: `fare` is after the rider's best discount, with `fare_before_discount`, `discount_amount` and `discount` (`{"id", "kind", "tier", "percent", "max_discount", "amount"}`, or null). A preview: the price is fixed on acceptance. `400 unknown_rider` |
+| `GET /riders/{id}/discounts` | | The rider's usable discounts, ending soonest first: `[{"id", "kind", "tier", "percent", "max_discount", "max_trips", "trips_left", "starts_at", "ends_at"}]`. A ride uses only the largest one for its fare |
 | `POST /trips` | `{"rider_id", "pickup", "dropoff", "pickup_label"?, "dropoff_label"?}` | `201` Trip: already `OFFERED` if a driver was free, otherwise `REQUESTED` |
 | `GET /trips/{id}` | | Trip. Poll every 2–3 s to follow progress |
 | `GET /drivers/{id}` | | Driver, including position, to show the driver approaching |
@@ -172,10 +173,11 @@ for them.
   `distance_source`, `pickup_label`, and `dropoff_label`. Fare is locked on acceptance using the
   distance stored at booking. Historic trips can have null distance/duration.
 - Trip JSON also includes `fare_before_discount` and `discount_amount` (preparing rider discounts, see
-  [rider-discount-plan.md](rider-discount-plan.md)). `price` is what the rider pays,
-  `fare_before_discount` is what the driver earns (the platform pays `discount_amount`). Both are set
-  on acceptance; `discount_amount` is 0 until discounts exist, and trips accepted before this change
-  have a null `fare_before_discount`.
+  [rider-discount-plan.md](rider-discount-plan.md)), and `discount_id`. `price` is what the rider
+  pays, and `fare_before_discount` is what the driver earns (the platform pays `discount_amount`). All
+  three are set on acceptance. Without a discount, `discount_amount` is 0 and `discount_id` is null.
+  Trips accepted before discounts existed have a null `fare_before_discount`. `estimated_price` in
+  `GET /drivers/{id}/offer` is the fare before discount.
 
 ## Events (RabbitMQ)
 

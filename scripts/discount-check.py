@@ -5,16 +5,20 @@ The core API can't create old trips, so this check prepares riders' history with
 database, then runs the job through POST /discounts/run and checks the grants it made: win-back and
 loyalty boundaries, the cooldown, the active-grant rule, idempotent and concurrent runs, the budget
 (never exceeded, a smaller grant still fits, a blocked rider is granted later) and a disabled policy.
-It changes the discount policy while it runs and restores its values at the end.
+Then it books real rides through the API (step 3): the fare estimate, the price fixed on acceptance,
+the driver paid the whole fare, a cancelled ride giving its use back, the last use, the larger of two
+discounts and the per-trip cap. It changes the discount policy while it runs and restores it at the end.
 
 Writes test rows straight into core. Run it only on a disposable test stack, never on a shared one.
 """
 import os
+import random
 import subprocess
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 import httpx
 from dotenv import load_dotenv
@@ -91,6 +95,44 @@ def grants(*riders):
                            'trips': int(trips), 'seconds': int(seconds), 'period': period or None,
                            'ends_next_month': ends_next_month == 't', 'spend': spend, 'this_month': this_month == 't'})
     return found
+
+
+def active_grant(rider_id, percent, cap, trips):
+    """An active win-back grant with these terms, made directly (not by the job)."""
+    grant_id = str(uuid.uuid4())
+    sql(f"""INSERT INTO rider_discounts(id,rider_id,kind,percent,max_discount,max_trips,starts_at,ends_at,budget_month,policy_id,basis)
+            VALUES ('{grant_id}','{rider_id}','winback',{percent},{cap},{trips},now()-interval '1 minute',now()+interval '1 day',
+                    {MONTH}::date,(SELECT max(id) FROM discount_policy),'{{}}')""")
+    return grant_id
+
+
+def off(fare, percent, cap):
+    fare = Decimal(str(fare))
+    return min((fare * percent / 100).quantize(Decimal('0.01'), ROUND_HALF_UP), Decimal(cap), fare)
+
+
+def ride(rider_id, driver_id, finish):
+    """Books a ride from where the driver waits, accepts it and completes or cancels it. (accepted, final) trips."""
+    pickup = {'lat': 45.75 + random.uniform(-0.004, 0.004), 'lon': 21.22 + random.uniform(-0.004, 0.004)}
+    call('POST', f'/drivers/{driver_id}/location', pickup, expect=(204,))
+    call('POST', f'/drivers/{driver_id}/online')
+    trip = call('POST', '/trips', {'rider_id': rider_id, 'pickup': pickup, 'dropoff': {'lat': 45.758, 'lon': 21.24}})
+    offer = None
+    for _ in range(50):
+        offer = call('GET', f'/drivers/{driver_id}/offer', expect=(200, 204))
+        if offer:
+            break
+        time.sleep(.2)
+    assert offer and offer['trip']['id'] == trip['id'], f'the driver got no offer for {trip["id"]}'
+    accepted = call('POST', f"/offers/{offer['offer']['id']}/accept", {'driver_id': driver_id})['trip']
+    if finish == 'cancel':
+        return accepted, call('POST', f"/trips/{trip['id']}/cancel", {'rider_id': rider_id})
+    call('POST', f"/trips/{trip['id']}/pickup", {'driver_id': driver_id})
+    return accepted, call('POST', f"/trips/{trip['id']}/complete", {'driver_id': driver_id})
+
+
+def left(rider_id):
+    return [(d['id'], d['trips_left']) for d in call('GET', f'/riders/{rider_id}/discounts')]
 
 
 def run(times=1):
@@ -198,13 +240,63 @@ def main():
         usage(late, 4, '45 days')
         call('PUT', '/discount-policy', policy | {'enabled': False})
         runs_before = sql('SELECT count(*) FROM discount_runs')
-        off = run()[0]
-        assert not off['enabled'] and off['runs'] == [] and grants(late)[late] == []
+        disabled = run()[0]
+        assert not disabled['enabled'] and disabled['runs'] == [] and grants(late)[late] == []
         assert sql('SELECT count(*) FROM discount_runs') == runs_before
         call('PUT', '/discount-policy', policy)
         run()
         assert len(grants(late)[late]) == 1
         print('PASS: a disabled policy grants nothing; enabling it again grants')
+
+        # --- Step 3: discounts on real rides.
+        rider_id, driver_id = rider('rides'), call('POST', '/drivers', {'name': f'discount-check {TAG} driver'})['id']
+        usage(rider_id, 3, '40 days')
+        run()
+        [(grant_id, trips_left)] = left(rider_id)
+        assert trips_left == 2
+        journey = {'pickup': {'lat': 45.75, 'lon': 21.22}, 'dropoff': {'lat': 45.758, 'lon': 21.24}}
+        plain = call('POST', '/ride-plan', journey)
+        assert plain['discount'] is None and plain['fare'] == plain['fare_before_discount'] and Decimal(str(plain['discount_amount'])) == 0
+        plan = call('POST', '/ride-plan', journey | {'rider_id': rider_id})
+        expected = off(plan['fare_before_discount'], 15, 10)
+        assert plan['discount']['id'] == grant_id and plan['discount']['kind'] == 'winback' and expected > 0, plan
+        assert Decimal(str(plan['discount_amount'])) == expected
+        assert Decimal(str(plan['fare'])) == Decimal(str(plan['fare_before_discount'])) - expected
+        call('POST', '/ride-plan', journey | {'rider_id': str(uuid.uuid4())}, expect=(400,))
+        call('GET', f'/riders/{uuid.uuid4()}/discounts', expect=(404,))
+
+        fares = Decimal(str(call('GET', f'/drivers/{driver_id}/earnings')['fares']))
+        accepted, done = ride(rider_id, driver_id, 'complete')
+        before = Decimal(str(accepted['fare_before_discount']))
+        assert accepted['discount_id'] == grant_id and Decimal(str(accepted['discount_amount'])) == off(before, 15, 10), accepted
+        assert Decimal(str(accepted['price'])) == before - Decimal(str(accepted['discount_amount']))
+        assert done['price'] == accepted['price'] and done['discount_id'] == grant_id
+        earned = call('GET', f'/drivers/{driver_id}/earnings')
+        assert Decimal(str(earned['fares'])) == fares + before, 'the driver must earn the whole fare'
+        assert left(rider_id) == [(grant_id, 1)]
+
+        accepted, cancelled = ride(rider_id, driver_id, 'cancel')
+        assert accepted['discount_id'] == grant_id and cancelled['status'] == 'CANCELLED'
+        assert left(rider_id) == [(grant_id, 1)], 'a cancelled ride gives its use back'
+        ride(rider_id, driver_id, 'complete')
+        assert left(rider_id) == [], 'no uses left'
+        accepted, _ = ride(rider_id, driver_id, 'complete')
+        assert accepted['discount_id'] is None and Decimal(str(accepted['discount_amount'])) == 0
+        assert accepted['price'] == accepted['fare_before_discount']
+
+        # Two grants: 50 % capped at 1 RON loses to 10 % (more than 1 RON on these fares).
+        other = rider('two grants')
+        capped, better = active_grant(other, 50, 1, 5), active_grant(other, 10, 10, 5)
+        accepted, _ = ride(other, driver_id, 'complete')
+        fare = Decimal(str(accepted['fare_before_discount']))
+        assert off(fare, 10, 10) > 1, f'fare {fare} too small for this case'
+        assert accepted['discount_id'] == better and Decimal(str(accepted['discount_amount'])) == off(fare, 10, 10), accepted
+        sql(f"UPDATE rider_discounts SET ends_at=now() WHERE id='{better}'")  # end the better one: the capped one is left
+        accepted, _ = ride(other, driver_id, 'complete')
+        assert accepted['discount_id'] == capped and Decimal(str(accepted['discount_amount'])) == 1, 'the cap limits the discount'
+        call('POST', f'/drivers/{driver_id}/offline')
+        print('PASS: ride plan with and without a rider, price fixed on acceptance, driver paid the whole fare, '
+              'cancelled ride gives its use back, no discount after the last use, larger discount chosen, cap applied')
     finally:
         restored = call('PUT', '/discount-policy', original)
         assert {k: v for k, v in restored.items() if k not in ('id', 'created_at')} == \
