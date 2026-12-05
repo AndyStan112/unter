@@ -11,10 +11,13 @@ from .common import core_read
 # Read-only by design: every tool only reads core, with a login core refuses for writes.
 # Adding a tool? Add it to READ_ONLY_TOOLS in tests/test_mcp_read_only.py after checking it only reads.
 # Tools take a zone, a time window and a bucket, never SQL, and return aggregates, never trip or rider rows.
-mcp = FastMCP('Unter zone analytics', instructions=(
+mcp = FastMCP('Unter analytics', instructions=(
     'Read-only metrics about Unter trips, offers and drivers per zone, for proposing surge rates and driver '
     'incentives. Start with zone_snapshot; use the other tools to look closer. Times are ISO-8601 with an '
-    'offset (e.g. 2026-11-03T08:00:00Z); without start/end a tool covers the last 24 hours.'))
+    'offset (e.g. 2026-11-03T08:00:00Z); without start/end a zone tool covers the last 24 hours. '
+    'For riders and their automatic discounts, start with rider_snapshot (default the last 7 days, at most 93): '
+    'it returns totals only, never a single rider.'))
+RiderStart = Annotated[str | None, Field(description='Window start, ISO-8601 with offset. Default: 7 days before end.')]
 
 Start = Annotated[str | None, Field(description='Window start, ISO-8601 with offset. Default: 24 hours before end.')]
 End = Annotated[str | None, Field(description='Window end (exclusive), ISO-8601 with offset. Default: now.')]
@@ -113,6 +116,65 @@ async def zone_snapshot(start: Start = None, end: End = None) -> dict:
     return {'from': demand['from'], 'to': demand['to'], 'hours': round(win.hours, 2),
             'zones': [stats.zone_summary(z['name'], demand['rows'], supply.get(z['name']), surge.get(z['name']),
                                          incentives.get(z['name']), win.hours) for z in zones]}
+
+
+# ---- Riders and automatic discounts. core grants discounts itself from the policy; these tools only read.
+
+async def discount_stats(start: str | None, end: str | None) -> dict:
+    return await read('/stats/discounts', stats.rider_window(start, end).params())
+
+
+@mcp.tool()
+async def rider_cohorts() -> dict:
+    """Riders right now, as totals. riders: a partition by last completed trip (never_rode; active; at_risk:
+    getting close to win-back; lapsed_winback_eligible / lapsed_too_few_trips: inactive long enough for a
+    win-back discount, with or without enough past trips; gone: inactive past the win-back limit), plus new_30d.
+    last_month / this_month: riders who completed a trip in that Bucharest month by spend before discounts
+    (below_tier1 includes near_tier1, within 20 % below Tier 1; tier1 includes near_tier2), total and median spend
+    in RON; this month is so far. tier_retention: of last month's Tier 1/2 riders, how many rode this month and
+    how many already spent enough for the same tier. thresholds: the boundaries used, from the current policy."""
+    return await read('/stats/riders')
+
+
+@mcp.tool()
+async def discount_activity(start: RiderStart = None, end: End = None) -> dict:
+    """What the automatic discounts did in the window (default the last 7 days, at most 93). granted: new
+    discounts per kind (winback, loyalty_tier1, loyalty_tier2). trips: completed discounted trips per kind with
+    fares, discounts in RON, discount_share (discount / fare) and cap_hit_rate (how often the per-trip cap
+    limited the discount). winback_outcome: win-back discounts that ended in the window, used or not;
+    followed_up / rode_again_30d: used ones that ended 30+ days ago, and how many of those riders rode again
+    within 30 days. latest_run: the discount job's newest counts per kind; max_blocked_by_budget: the most riders
+    the budget blocked at once. policy: current version and whether it changed in the window."""
+    result = await discount_stats(start, end)
+    return {k: v for k, v in result.items() if k != 'budget'}
+
+
+@mcp.tool()
+async def discount_budget() -> dict:
+    """The monthly discount budget (RON) for this and last Bucharest month: budget, reserved (the most this
+    month's discounts can still cost: already used plus every remaining use at its cap), spent (paid on
+    completed trips), remaining, and projected_spend for this month (spent so far scaled to the whole month)."""
+    return (await discount_stats(None, None))['budget']
+
+
+@mcp.tool()
+async def discount_policy() -> dict:
+    """The discount policy in force: win-back (inactive days, minimum trips, percent, cap per trip in RON, trips,
+    validity, cooldown), loyalty tiers (last month's spend threshold, percent and cap per trip), trips per month,
+    the monthly budget and whether discounts are enabled."""
+    return await read('/discount-policy')
+
+
+@mcp.tool()
+async def rider_snapshot(start: RiderStart = None, end: End = None) -> dict:
+    """The main rider tool: rider_cohorts, discount_activity for the window (default the last 7 days, at most
+    93), discount_budget and discount_policy in one call. Totals only, never a single rider."""
+    win = stats.rider_window(start, end)
+    riders, activity, policy = await read('/stats/riders'), await read('/stats/discounts', win.params()), \
+        await read('/discount-policy')
+    budget = activity.pop('budget')
+    return {'window': {'from': activity['from'], 'to': activity['to'], 'days': round(win.hours / 24, 2)},
+            'riders': riders, 'discounts': activity, 'budget': budget, 'policy': policy}
 
 
 @mcp.custom_route('/healthz', methods=['GET'])

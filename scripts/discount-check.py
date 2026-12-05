@@ -8,8 +8,9 @@ loyalty boundaries, the cooldown, the active-grant rule, idempotent and concurre
 Then it books real rides through the API (step 3): the fare estimate, the price fixed on acceptance,
 the driver paid the whole fare, a cancelled ride giving its use back, the last use, the larger of two
 discounts and the per-trip cap. Last, it checks GET /stats/riders and GET /stats/discounts (step 4) by
-the change a known scenario makes to them, so other riders on the stack don't matter. It changes the
-discount policy while it runs and restores it at the end.
+the change a known scenario makes to them, so other riders on the stack don't matter, and that the MCP
+rider tools (step 5) return the same numbers from inside the MCP container. It changes the discount
+policy while it runs and restores it at the end.
 
 Writes test rows straight into core. Run it only on a disposable test stack, never on a shared one.
 """
@@ -35,6 +36,24 @@ MONTH = f"date_trunc('month', now() AT TIME ZONE {TZ})"
 MONTH_START = f"({MONTH} AT TIME ZONE {TZ})"
 LAST_MONTH_MID = f"({MONTH_START} - interval '15 days')"  # every month has at least 28 days
 TAG = uuid.uuid4().hex[:8]
+
+MCP_CHECK = """
+import asyncio, json
+from fastmcp import Client
+from unter.mcp_server import mcp
+
+async def main():
+    async with Client(mcp) as client:
+        async def call(tool, **args):
+            return json.loads((await client.call_tool(tool, args)).content[0].text)
+        too_long = await client.call_tool('rider_snapshot', {'start': '2020-01-01T00:00:00Z'}, raise_on_error=False)
+        assert too_long.is_error and '93 days' in too_long.content[0].text
+        print(json.dumps({'snapshot': await call('rider_snapshot', start=START), 'budget': await call('discount_budget'),
+                          'activity': await call('discount_activity', start=START), 'cohorts': await call('rider_cohorts'),
+                          'policy': await call('discount_policy')}))
+
+asyncio.run(main())
+"""
 
 api = httpx.Client(base_url=BASE, timeout=30, auth=(os.environ['ADMIN_USERNAME'], os.environ['ADMIN_PASSWORD']),
                    headers={'X-Unter-Request': '1'})
@@ -401,6 +420,25 @@ def main():
         assert not [x for x in [*g.values(), *sp.values(), *o.values(), capped_rider] if x in text]
         print('PASS: /stats/discounts grants, discounted trips and cap hits by kind, win-back outcome and return rate, '
               'budget per grant month, policy, latest run; windows checked; totals only')
+
+        # --- Step 5: the MCP rider tools, run inside the MCP container (READER login) against this core.
+        start = window_start()
+        result = subprocess.run(['docker', 'compose', 'exec', '-T', 'mcp', 'python', '-'], text=True, capture_output=True,
+                                input=MCP_CHECK.replace('START', repr(start)))
+        assert result.returncode == 0, result.stderr[-800:]
+        mcp = json.loads(result.stdout.strip().splitlines()[-1])
+        direct, riders, policy_now = call('GET', f'/stats/discounts?from={start}'), call('GET', '/stats/riders'), call('GET', '/discount-policy')
+        snap = mcp['snapshot']
+        assert snap['policy'] == mcp['policy'] == policy_now
+        for got in (snap['riders'], mcp['cohorts']):
+            assert {k: got[k] for k in ('riders', 'last_month', 'this_month', 'tier_retention')} ==                    {k: riders[k] for k in ('riders', 'last_month', 'this_month', 'tier_retention')}
+        for got in (snap['discounts'], mcp['activity']):
+            assert 'budget' not in got and got['from'] == direct['from']
+            assert {k: got[k] for k in ('granted', 'trips', 'winback_outcome', 'max_blocked_by_budget')} ==                    {k: direct[k] for k in ('granted', 'trips', 'winback_outcome', 'max_blocked_by_budget')}
+        assert snap['budget']['this_month']['reserved'] == mcp['budget']['this_month']['reserved'] == direct['budget']['this_month']['reserved']
+        assert 89.9 < snap['window']['days'] <= 90
+        print('PASS: MCP rider_snapshot, rider_cohorts, discount_activity, discount_budget and discount_policy match core; '
+              'a window over 93 days is refused')
     finally:
         restored = call('PUT', '/discount-policy', original)
         assert {k: v for k, v in restored.items() if k not in ('id', 'created_at')} == \

@@ -1,6 +1,6 @@
 # Rider discounts and client reports: implementation plan
 
-Status: **steps 1–4 done (2026-12-05)**, steps 5–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
+Status: **steps 1–5 done (2026-12-05)**, steps 6–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
 risks in section 15.
 
 This plan covers **automatic rider discounts** and a **client report** about them. There are two
@@ -453,6 +453,20 @@ sentence about rider tools. Rider tools allow windows of up to 93 days. `stats.M
 
 As with zones, nothing goes back to the model at rider level: no ids, no names, no individual trips.
 
+**As built (step 5):**
+
+- **Windows:** `stats.window` takes a default and a longest window. `stats.rider_window` uses 7 and 93
+  days and is checked before `core` is called, like the zone tools. The zone tools keep 24 hours and
+  7 days.
+- **`rider_snapshot`** returns `{window: {from, to, days}, riders, discounts, budget, policy}`:
+  - `riders`: `GET /stats/riders`
+  - `discounts`: `GET /stats/discounts` without `budget`, which moves to the top level
+  - `policy`: the current policy
+
+  That's three reads of `core`.
+- **Rename:** the MCP server is now named "Unter analytics" (it was "Unter zone analytics"). Its
+  instructions point to `rider_snapshot` for riders.
+
 ---
 
 ## 9. The client report in the agent
@@ -668,7 +682,13 @@ has riders in every group.
      - spend counted against each grant's own budget month, and that `reserved` matches the job's
      - bad windows, and that no rider id appears in either response
    - `readonly-check` confirms the `READER` login can read both endpoints.
-5. **MCP tools** (section 8).
+5. ✅ **MCP tools** (section 8, done 2026-12-05).
+   - **Tested:**
+     - `tests/test_mcp_tools.py` covers the rider window, the combined snapshot, each tool, and
+       windows over 93 days refused before `core` is called.
+     - `tests/test_mcp_read_only.py` and `integration.py` list the 12 reviewed read-only tools.
+     - `discount-check.py` runs all five rider tools inside the MCP container (`READER` login)
+       against the real `core`, and compares them with the endpoints.
 6. **Agent:** `agent_0006`, per-kind schedule and settings, `rider_checks.py`, `rider_report.py`.
 7. **Mailer and dashboard**, including the Discounts page.
 8. **Rider app and push** (section 6).

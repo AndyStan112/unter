@@ -9,7 +9,8 @@ from unter.auth import basic_header
 
 # Every tool here has been checked to only read. Review a new tool before adding it.
 READ_ONLY_TOOLS = {'list_zones', 'zone_demand', 'zone_flows', 'offer_stats', 'driver_supply', 'active_rules',
-                   'zone_snapshot'}
+                   'zone_snapshot', 'rider_cohorts', 'discount_activity', 'discount_budget', 'discount_policy',
+                   'rider_snapshot'}
 
 
 def test_mcp_exposes_only_reviewed_read_only_tools():

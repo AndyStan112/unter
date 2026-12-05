@@ -160,7 +160,7 @@ exposed. Limits bound usage; they are not a provider-side dollar budget.
 | --- | --- | --- |
 | core | Java 21 / Spring Boot | core database, seeded rows, proposals, outbox |
 | worker | Python / aio-pika / FastAPI | activity database built from RabbitMQ events |
-| mcp | Python / FastMCP | read-only zone analytics tools calling core with the READER login |
+| mcp | Python / FastMCP | read-only zone and rider analytics tools calling core with the READER login |
 | agent | Python / Agno / FastAPI / croniter | agent database, cron schedule, run history, reports, report outbox |
 | mailer | Python / aio-pika / smtplib | emails each `report.ready` (queue `unter.reports`); records delivery state in the agent database |
 | gateway | Python / FastAPI + React / Material UI dashboard and ride PWA | one browser entry point and auth |
