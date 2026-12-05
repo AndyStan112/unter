@@ -1,6 +1,6 @@
 # Rider discounts and client reports: implementation plan
 
-Status: **step 1 done (2026-12-05)**, steps 2–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
+Status: **steps 1–2 done (2026-12-05)**, steps 3–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
 risks in section 15.
 
 This plan covers **automatic rider discounts** and a **client report** about them. There are two
@@ -625,8 +625,27 @@ has riders in every group.
        the driver's earnings equal `fare_before_discount`.
      - All stack checks and the simulator pass on a fake-agent stack, and rider usage matched
        `trips` for every rider afterwards.
-2. **Policy, grants and job** (`V12`): `discount_policy`, `rider_discounts`, `discount_runs`,
-   the `Discounts` job with the budget, the events, `GET/PUT /discount-policy`.
+2. ✅ **Policy, grants and job** (`V12`, done 2026-12-05): `discount_policy`, `rider_discounts`,
+   `discount_runs`, the `Discounts` job with the budget, the events, `GET/PUT /discount-policy`,
+   `POST /discounts/run`.
+   - **Uses view:** `V12` also adds the view `rider_discount_uses`, which lists each grant with its
+     `uses` and `used`. The budget and active-grant checks read it, and steps 3–4 will too.
+   - **Validation:** `PUT /discount-policy` checks every field in Java and returns a 400 that names
+     the field. The same limits are CHECK constraints in the database.
+   - **Schedule:** the job runs every 10 minutes after a 30-second start delay. Both values can be
+     changed with `unter.discount-interval-seconds` / `unter.discount-initial-delay-seconds`.
+   - **Tested:**
+     - `scripts/discount-check.py` (`make discount-check`, in CI) prepares rider history with SQL,
+       runs the job through `POST /discounts/run`, and checks:
+       - the win-back boundaries (30 and 90 days, 3 trips), the cooldown and the active-grant rule
+       - the loyalty tiers at 150 and 300 RON, counted on spend before discounts, at the Bucharest
+         month edges, with cancelled trips ignored
+       - repeated and concurrent runs, with one event per grant and the right tier in each event
+       - the budget with 4 concurrent runs: never exceeded, smaller grants still fit, a blocked rider
+         is granted later
+       - a disabled policy
+     - `readonly-check` now also covers the two new write endpoints.
+     - The events reach the worker through RabbitMQ.
 3. **Pricing:** `Dispatch.accept`, `/ride-plan`, `GET /riders/{id}/discounts`, the trip JSON fields.
 4. **Stats endpoints** and `discount-check.py`.
 5. **MCP tools** (section 8).

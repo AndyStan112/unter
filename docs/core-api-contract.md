@@ -129,6 +129,32 @@ A rider can have only one open trip at a time.
 - Amounts have at most 2 decimals, and `ends_at` must be after `starts_at` and in the future.
 - The incentive is a bonus for drivers: it doesn't change the rider's price.
 
+**Rider discounts** ([rider-discount-plan.md](rider-discount-plan.md)): `core` grants them itself
+from the current policy, every 10 minutes. Nobody approves single discounts, and the platform pays
+for them.
+
+| Call | Body | Returns |
+|---|---|---|
+| `GET /discount-policy` | | the current DiscountPolicy (also for the `READER` login) |
+| `PUT /discount-policy` | every DiscountPolicy field except `id` and `created_at` | `200` the new version. Discounts already granted keep their terms. `400 invalid_request` names the bad field |
+| `POST /discounts/run` | | Runs the discount job now: `{"ran_at", "policy_id", "enabled", "budget": {"month", "budget", "reserved", "remaining"}, "runs": [{"kind", "qualified", "granted", "blocked_by_budget", "skipped_active", "skipped_cooldown"}]}`. `runs` is empty while the policy is disabled |
+
+```jsonc
+// DiscountPolicy. Percentages 0–50 (above 0), caps 0–100 RON per trip (above 0), at most 2 decimals.
+{"id": 1, "enabled": true, "monthly_budget_ron": 5000.00,
+ "winback_inactive_days": 30, "winback_max_days": 90, "winback_min_trips": 3, "winback_percent": 15.00,
+ "winback_max_ron": 10.00, "winback_trips": 2, "winback_valid_days": 14, "winback_cooldown_days": 90,
+ "tier1_spend_ron": 150.00, "tier1_percent": 5.00, "tier1_max_ron": 3.00,
+ "tier2_spend_ron": 300.00, "tier2_percent": 10.00, "tier2_max_ron": 10.00,
+ "loyalty_trips": 10, "created_at": "…"}
+
+// Discount: a grant to one rider. kind: winback | loyalty. tier (1 | 2) and period (the month it is
+// valid for) are null for win-back. basis holds the numbers that qualified the rider.
+{"id": "…", "rider_id": "…", "kind": "loyalty", "tier": 2, "percent": 10.00, "max_discount": 10.00,
+ "max_trips": 10, "starts_at": "…", "ends_at": "…", "budget_month": "2026-12-01", "period": "2026-12-01",
+ "policy_id": 1, "basis": {"month": "2026-11-01", "spend": 312.50}, "created_at": "…"}
+```
+
 ## Gateway and notification additions
 
 - `GET /api/places?q=` performs explicit Photon address search (3–200 characters), returning up to five
@@ -171,6 +197,8 @@ Events arrive in the order they happened, within a second or two. They can arriv
 | `proposal.created` | the Proposal itself |
 | `report.ready` | Published by the **agent**, not core, from its own outbox (same envelope). The whole report plus `report_id`, `run_id`, `source` (`manual`/`schedule`) and `recipients`. See [surge-incentive-agent-plan.md](surge-incentive-agent-plan.md) |
 | `proposal.decided` | `{"proposal"}` |
+| `rider.discount_granted` | `{"discount"}`, the new Discount |
+| `discount.policy_changed` | `{"policy"}`, the new DiscountPolicy version |
 
 Every event carries everything needed to process it, so consumers never have to call `core` back. For example, wait time is `assigned_at − requested_at` on the trip, and driver supply per zone comes from `driver.*` events.
 
