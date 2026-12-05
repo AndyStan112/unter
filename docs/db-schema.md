@@ -144,6 +144,67 @@ Written by the agent through MCP. Approving one creates the matching surge rule 
 ### `outbox`
 Unchanged from today. Every state change above writes its event here in the same transaction, and the publisher sends it to RabbitMQ.
 
+## Rider discounts (`V11`, `V12`)
+
+Automatic rider discounts ([rider-discount-plan.md](rider-discount-plan.md), section 3). The
+platform pays them: `price` stays what the rider pays, and the driver earns `fare_before_discount`.
+
+```mermaid
+erDiagram
+    riders ||--o{ rider_discounts : "is granted"
+    discount_policy ||--o{ rider_discounts : "made under"
+    discount_policy ||--o{ discount_runs : "applied by"
+    rider_discounts |o--o{ trips : "used by"
+
+    riders {
+        timestamptz last_completed_at "V11, kept by trip completion"
+        int completed_trips "V11"
+    }
+    trips {
+        numeric fare_before_discount "what the driver earns; null before V11"
+        numeric discount_amount "0 without a discount"
+        uuid discount_id FK "null without a discount"
+    }
+    discount_policy {
+        bigint id PK "insert-only versions"
+        boolean enabled
+        numeric monthly_budget_ron
+        text winback_and_loyalty_limits "percent, cap, trips per kind"
+    }
+    rider_discounts {
+        uuid id PK
+        uuid rider_id FK
+        text kind "winback, loyalty"
+        smallint tier "loyalty only: 1, 2"
+        numeric percent
+        numeric max_discount "RON per trip"
+        int max_trips
+        timestamptz starts_at
+        timestamptz ends_at
+        date budget_month "Bucharest month it counts against"
+        date period "loyalty only"
+        bigint policy_id FK
+        jsonb basis "the numbers that qualified the rider"
+    }
+    discount_runs {
+        uuid id PK
+        bigint policy_id FK
+        text kind
+        int qualified "granted + blocked + skipped"
+    }
+```
+
+- **`riders`:** `last_completed_at` and `completed_trips` are a summary of `trips`, updated when a
+  trip completes. `V11` backfills them, so the job finds inactive riders without scanning trips.
+- **`trips`:** `price = fare_before_discount − discount_amount`, all set when a driver accepts.
+  `discount_id` is set exactly when `discount_amount > 0`.
+- **`discount_policy`:** each save inserts a new version, and the newest one applies. `V12` inserts
+  version 1 with the defaults (enabled, 5000 RON a month).
+- **`rider_discounts`:** one row per grant. At most one loyalty grant per rider and month. A grant's
+  uses are the trips that reference it and weren't cancelled or unmatched (view
+  `rider_discount_uses`), so a cancelled trip gives its use back.
+- **`discount_runs`:** one row per kind each time the job runs.
+
 ## Constraints that back up the concurrency guarantees
 
 These make the double-booking states impossible at the database level, even if application code has a bug:

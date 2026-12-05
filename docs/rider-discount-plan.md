@@ -1,6 +1,6 @@
 # Rider discounts and client reports: implementation plan
 
-Status: **steps 1–8 done (2026-12-05)**, step 9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
+Status: **all steps done (2026-12-05)**; not yet released. Plan date: 2026-12-05. Open questions are in section 14 and known
 risks in section 15.
 
 This plan covers **automatic rider discounts** and a **client report** about them. There are two
@@ -707,6 +707,24 @@ Code changes:
 | Manifests, network policy | **no change**: no new service or connection. The worker already receives every event, and the MCP server already reaches `core`. |
 | `deploy/README.md` | upgrade order: deploy `core` (`V11`/`V12` and the backfill) before the agent's rider report is enabled |
 
+**As built (step 9):**
+
+- **`deploy/README.md`** has an "Upgrading to the rider discounts release" section:
+  - nothing to prepare (no Secret keys, services, queues, network paths or quota)
+  - discounts start on their own about 30 seconds after core starts, and how to stop them
+  - release, verification and settings steps
+  - rollback steps
+- **Rollback catches:**
+  - A discounted trip completed by the previous core pays the driver the discounted price.
+  - The previous core doesn't keep rider usage up to date, so `V11`'s backfill must be re-run
+    before rolling forward again.
+  - The agent must be downgraded to `agent_0005` with the new image before its image is rolled
+    back.
+- **`docs/db-schema.md`** describes `V11`/`V12`. The API contract, the migration notes and the
+  README were updated in steps 1–8.
+- **Manifests and CI:** no manifest change. CI already runs `discount-check` and
+  `rider-report-check`.
+
 ---
 
 ## 12. Tests
@@ -834,7 +852,7 @@ has riders in every group.
 7. ✅ **Mailer and dashboard** (done 2026-12-05), including the Discounts page. Section 9.3 has the
    as-built notes and the tests.
 8. ✅ **Rider app and push** (done 2026-12-05). Section 6 has the as-built notes and the tests.
-9. **Docs and deployment** (section 11).
+9. ✅ **Docs and deployment** (done 2026-12-05). Section 11 has the as-built notes.
 
 Steps 1–3 are `core` work and can ship (and be tested in the rider app) before any reporting exists.
 Steps 5–6 can start against a fake `core` as soon as the response shapes from step 4 are agreed.
