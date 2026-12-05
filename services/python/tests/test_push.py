@@ -5,7 +5,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives import serialization
 from py_vapid import Vapid
 from pywebpush import webpush
-from unter.push import valid_endpoint, notification
+from datetime import datetime, timedelta, timezone
+from unter.push import valid_endpoint, notification, discount_notification
 
 
 @pytest.mark.parametrize('endpoint', ['http://fcm.googleapis.com/a', 'https://localhost/a',
@@ -57,3 +58,34 @@ def test_malformed_subscriptions_are_rejected_before_database_access(subscriptio
     with pytest.raises(HTTPException) as caught:
         subscribe(Subscription(role='driver', profile_id='00000000-0000-4000-8000-000000000001', subscription=subscription))
     assert caught.value.status_code == 422
+
+
+NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
+WINBACK = {'id': 'g1', 'rider_id': 'r1', 'kind': 'winback', 'tier': None, 'percent': 15.00, 'max_discount': 10.00,
+           'max_trips': 2, 'starts_at': '2026-12-05T12:00:00Z', 'ends_at': '2026-12-19T12:00:00Z'}
+LOYALTY = {**WINBACK, 'id': 'g2', 'kind': 'loyalty', 'tier': 2, 'percent': 10, 'max_trips': 10,
+           'ends_at': '2026-12-31T22:00:00Z'}  # midnight on 1 Jan in Bucharest
+
+
+def test_a_win_back_grant_tells_the_rider_and_expires_within_a_day():
+    role, rider, title, body, expires = discount_notification(WINBACK, NOW)
+    assert (role, rider) == ('passenger', 'r1') and title == 'You have 15% off your next 2 rides'
+    assert body == 'Welcome back. Up to 10.00 RON off a ride, until 19 Dec. Applied automatically.'
+    assert datetime.fromisoformat(expires) == NOW + timedelta(hours=24)
+
+
+def test_a_loyalty_grant_names_the_last_day_it_can_be_used():
+    _, _, title, body, _ = discount_notification(LOYALTY, NOW)
+    assert title == 'Thanks for riding: 10% off this month'
+    assert body == 'Up to 10.00 RON off each of your next 10 rides, until 31 Dec. Applied automatically.'
+
+
+def test_a_grant_ending_soon_expires_with_it_and_an_ended_one_sends_nothing():
+    soon = {**WINBACK, 'ends_at': '2026-12-05T15:00:00Z'}
+    assert discount_notification(soon, NOW)[-1] == '2026-12-05T15:00:00+00:00'
+    assert discount_notification({**WINBACK, 'ends_at': '2026-12-05T12:00:00Z'}, NOW) is None
+
+
+def test_grant_events_reach_only_the_rider():
+    result = notification({'id': 'e2', 'kind': 'rider.discount_granted', 'data': {'discount': WINBACK}})
+    assert result[0:2] == ('passenger', 'r1') and result[2].startswith('You have 15%')

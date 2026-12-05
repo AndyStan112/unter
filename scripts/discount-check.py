@@ -9,7 +9,8 @@ Then it books real rides through the API (step 3): the fare estimate, the price 
 the driver paid the whole fare, a cancelled ride giving its use back, the last use, the larger of two
 discounts and the per-trip cap. Last, it checks GET /stats/riders and GET /stats/discounts (step 4) by
 the change a known scenario makes to them, so other riders on the stack don't matter, and that the MCP
-rider tools (step 5) return the same numbers from inside the MCP container. It changes the discount
+rider tools (step 5) return the same numbers from inside the MCP container, and that the worker turns a
+grant into a push for that rider only (step 8). It changes the discount
 policy while it runs and restores it at the end.
 
 Writes test rows straight into core. Run it only on a disposable test stack, never on a shared one.
@@ -53,6 +54,38 @@ async def main():
                           'policy': await call('discount_policy')}))
 
 asyncio.run(main())
+"""
+
+# Inside the worker: the grant events core published, and the push each one queues. The subscriptions
+# are added in a transaction that is rolled back, so the sender never tries to deliver them.
+PUSH_CHECK = """
+import json, time, uuid
+from unter import push
+from unter.common import connect
+
+riders = RIDERS
+with connect() as db:
+    for _ in range(60):
+        rows = db.execute(\"\"\"SELECT id, kind, payload FROM activity WHERE kind = 'rider.discount_granted'
+            AND payload->'discount'->>'rider_id' = ANY(%s)\"\"\", (list(riders.values()),)).fetchall()
+        if len(rows) == len(riders):
+            break
+        db.rollback()
+        time.sleep(0.5)
+    out = {}
+    for row in rows:
+        rider = row['payload']['discount']['rider_id']
+        for role, profile in (('passenger', rider), ('driver', rider), ('passenger', str(uuid.uuid4()))):
+            db.execute('INSERT INTO push_subscriptions(id,endpoint,subscription,role,profile_id) VALUES (%s,%s,%s::jsonb,%s,%s)',
+                       (uuid.uuid4(), 'https://fcm.googleapis.com/check-' + uuid.uuid4().hex, '{}', role, profile))
+        push.enqueue(db, {'id': row['id'], 'kind': row['kind'], 'data': row['payload']})
+        sent = db.execute(\"\"\"SELECT s.role, s.profile_id::text AS profile, d.payload, d.expires_at - now() AS left
+            FROM push_deliveries d JOIN push_subscriptions s ON s.id = d.subscription_id WHERE d.event_id = %s\"\"\",
+            (row['id'],)).fetchall()
+        out[rider] = [{'role': x['role'], 'profile': x['profile'], 'payload': x['payload'],
+                       'hours': x['left'].total_seconds() / 3600} for x in sent]
+    db.rollback()
+print(json.dumps(out))
 """
 
 api = httpx.Client(base_url=BASE, timeout=30, auth=(os.environ['ADMIN_USERNAME'], os.environ['ADMIN_PASSWORD']),
@@ -238,6 +271,23 @@ def main():
         assert Decimal(made[r['ly_prediscount']][0]['spend']) == 160, 'spend must be counted before discounts'
         print('PASS: win-back boundaries (30/90 days, 3 trips), cooldown, active grant; loyalty tiers at 150/300 RON, '
               'spend before discounts, Bucharest month edges, cancelled trips ignored')
+
+        # --- Step 8: each grant reaches the worker and queues a push for its rider only.
+        checked = {'wb_ok': r['wb_ok'], 'ly_300': r['ly_300']}
+        result = subprocess.run(['docker', 'compose', 'exec', '-T', 'worker', 'python', '-'], text=True, capture_output=True,
+                                input=PUSH_CHECK.replace('RIDERS', repr(checked)))
+        assert result.returncode == 0, result.stderr[-800:]
+        pushed = json.loads(result.stdout.strip().splitlines()[-1])
+        assert set(pushed) == set(checked.values()), f'grant events missing in the worker: {pushed}'
+        for name, rid in checked.items():
+            sent, = pushed[rid]
+            assert (sent['role'], sent['profile']) == ('passenger', rid), f'{name}: {sent}'
+            payload = sent['payload']
+            assert payload['url'] == '/ride/passenger' and 0 < sent['hours'] <= 24.02, f'{name}: {sent}'
+            assert name != 'wb_ok' or sent['hours'] > 23.9, f'a 14-day grant expires after a day: {sent}'
+            title = 'You have 15% off your next 2 rides' if name == 'wb_ok' else 'Thanks for riding: 10% off this month'
+            assert payload['title'] == title and 'Up to 10.00 RON off' in payload['body'], f'{name}: {payload}'
+        print('PASS: grant events reach the worker and queue a 24-hour push for the rider only')
 
         # --- Runs are idempotent, also concurrently, and every grant has exactly one event.
         run(3)

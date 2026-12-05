@@ -54,7 +54,9 @@ is closed. It requires HTTPS (or localhost), browser permission, and installatio
 The activity database persists the VAPID identity, subscriptions and deduplicated retry queue;
 no third-party API key is needed. Keep that database backed up: replacing the identity requires
 resubscribing devices. Invalid subscriptions are removed, expired offers are not displayed, and
-notification payloads contain no credentials or detailed trip data. Delivery remains best-effort;
+notification payloads contain no credentials or detailed trip data. A passenger is also notified when
+core grants them a discount (it expires after 24 hours, or when the discount ends if that is sooner);
+the ride app shows active discounts and the discounted fare estimate. Delivery remains best-effort;
 phone/browser policies can delay notifications.
 
 Live GPS requires the app to remain active. Drivers can request screen wake lock; phones may still
@@ -199,7 +201,7 @@ uv run --project services/python python scripts/integration.py
 make migrations-check   # fresh, legacy and incremental Alembic upgrades
 make readonly-check     # the MCP server's READER login can't write to core
 make stats-check        # /stats endpoints and MCP tools count a known scenario
-make discount-check     # rider discounts: job, budget, pricing, stats and MCP tools
+make discount-check     # rider discounts: job, budget, pricing, stats, MCP tools and grant pushes
 make rider-report-check # the agent's rider report, per-kind schedules (fake mode)
 uv run --project services/python python scripts/scan-secrets.py
 ```
@@ -228,7 +230,9 @@ These checks create profiles, trips, reports and rules. Use an isolated stack wi
 disabled and other drivers offline. `compose.test.yaml` is test-only and is never deployed.
 The dashboard browser check opens the rider pages (overview, rider reports, both schedules) and saves
 a discount policy through its confirmation, then restores the values it changed. The ride browser check exercises address selection, estimated fare, road guidance, the full ride lifecycle,
-mock earnings/history, mobile layout, reload recovery and service-worker cache isolation.
+mock earnings/history, mobile layout, reload recovery and service-worker cache isolation. It also gives
+its passenger a discount (written straight into core) and checks the banner, the discounted estimate and
+price, and that the driver earns the full fare.
 
 ## Concurrent market simulation
 

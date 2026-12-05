@@ -1,6 +1,6 @@
 # Rider discounts and client reports: implementation plan
 
-Status: **steps 1–7 done (2026-12-05)**, steps 8–9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
+Status: **steps 1–8 done (2026-12-05)**, step 9 not started. Plan date: 2026-12-05. Open questions are in section 14 and known
 risks in section 15.
 
 This plan covers **automatic rider discounts** and a **client report** about them. There are two
@@ -386,6 +386,46 @@ next 2 rides" or "Thanks for riding: 10 % off this month".
 
 Trip notifications expire after 2 minutes. This one expires at the earlier of 24 hours or the grant's
 `ends_at`. The worker already receives every event (`#`), so no new queue is needed.
+
+**As built (step 8):**
+
+- **Rider app:**
+  - `RideProvider` reads `GET /riders/{id}/discounts` for the passenger profile when the profile or
+    its trip status changes, and otherwise every 30 seconds. An unknown rider has no discounts.
+  - `DiscountBanner` sits under "Where to?", one row per grant: "15% off your next 2 rides",
+    "Welcome back · up to 10.00 RON a ride · until 19 Dec" ("Thanks for riding with us" for
+    loyalty). With more than one grant it adds "Each ride uses the discount worth the most on its
+    fare." The end date is the last day the grant can be used, in Bucharest: a loyalty grant ends at
+    midnight on the 1st, so it reads "until 31 Dec", not "until 1 Jan".
+  - The estimate asks `/ride-plan` with the rider's id (cached per rider) and shows the full fare
+    crossed out over the discounted one, with "15% off · estimated". If core doesn't know the
+    rider, it asks again without the id.
+  - The passenger's `TripCard` shows the price paid and "Includes a 1.88 RON discount · full fare
+    12.50 RON"; `TripHistory` shows "−1.88 RON discount".
+  - **Driver views:** `TripCard` and `TripHistory` used to show `price`, which is now what the
+    rider paid. They show `fare_before_discount` (falling back to `price` for older trips), so the
+    driver sees what they earn. `EarningsCard` needed no change.
+- **Push:** `push.discount_notification()`:
+  - win-back: "You have 15% off your next 2 rides", "Welcome back. Up to 10.00 RON off a ride,
+    until 19 Dec. Applied automatically."
+  - loyalty: "Thanks for riding: 10% off this month", "Up to 10.00 RON off each of your next 10
+    rides, until 31 Dec. Applied automatically."
+  - It goes to the rider's passenger subscriptions only, opens `/ride/passenger`, and expires at
+    the earlier of 24 hours or `ends_at`. A grant that has already ended sends nothing.
+- **Tested:**
+  - `frontend`: `DiscountBanner.test.tsx` (wording, last day, several grants), `ridePlanning.test.ts`
+    (rider id sent and cached per rider, unknown rider falls back) and `RideProvider.test.tsx`
+    (discounts read every 30 s and when the trip changes).
+  - `tests/test_push.py`: both titles and bodies, the last day, the 24-hour and `ends_at` expiry, an
+    ended grant, and that the event reaches only the rider.
+  - `discount-check.py`: the grant events core published reach the worker, and each queues a push
+    for its rider's passenger subscription only (not a driver subscription with the same id, not
+    another rider), with the real payload. The subscriptions are added in a transaction that is
+    rolled back, so nothing is sent.
+  - `ride-browser-check.py` gives the browser's passenger a win-back grant and checks the banner,
+    the crossed-out estimate (12.50 → 10.62 RON), the arrived card, the history, that the driver
+    earns the full fare (plus any bonus), and "15% off your next ride" after one use. Screenshots
+    in `.local/map-passenger-discount*.png`.
 
 ### 6.3 Rider accounts
 
@@ -793,7 +833,7 @@ has riders in every group.
    `rider_report.py`. Section 9.2 has the as-built notes and the tests.
 7. ✅ **Mailer and dashboard** (done 2026-12-05), including the Discounts page. Section 9.3 has the
    as-built notes and the tests.
-8. **Rider app and push** (section 6).
+8. ✅ **Rider app and push** (done 2026-12-05). Section 6 has the as-built notes and the tests.
 9. **Docs and deployment** (section 11).
 
 Steps 1–3 are `core` work and can ship (and be tested in the rider app) before any reporting exists.

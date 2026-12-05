@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RideProvider, useRide } from './RideProvider';
 import { saveSession } from '../services/rideSession';
-import type { Driver, DriverOffer, Trip } from '../types/ride';
+import type { Driver, DriverOffer, RiderDiscount, Trip } from '../types/ride';
 
 const zones = [
   { name: 'Centru', lat: 45.7537, lon: 21.2257 },
@@ -29,6 +29,19 @@ function backend() {
     price: null,
     surge_multiplier: null,
   };
+  let discounts: RiderDiscount[] = [
+    {
+      id: 'g1',
+      kind: 'winback',
+      tier: null,
+      percent: 15,
+      max_discount: 10,
+      max_trips: 2,
+      trips_left: 2,
+      starts_at: '2026-12-01T00:00:00Z',
+      ends_at: '2026-12-15T00:00:00Z',
+    },
+  ];
   let offer: DriverOffer | null = null,
     gate: Promise<void> | null = null,
     conflict = false,
@@ -60,6 +73,7 @@ function backend() {
       driver = { ...driver, status: 'OFFLINE' };
       data = driver;
     } else if (path.endsWith('/offer')) data = offer;
+    else if (/^riders\/[^/]+\/discounts$/.test(path)) data = discounts;
     else if (path.endsWith('/earnings'))
       data = {
         balance: trip.status === 'COMPLETED' ? 18 : 0,
@@ -110,6 +124,9 @@ function backend() {
     },
     conflict: () => {
       conflict = true;
+    },
+    discounts: (next: RiderDiscount[]) => {
+      discounts = next;
     },
     incoming: () => {
       driver = { ...driver, status: 'OFFERED', current_trip_id: trip.id };
@@ -230,6 +247,25 @@ describe('ride lifecycle', () => {
       window.dispatchEvent(new Event('online'));
     });
     expect(result.current.online).toBe(true);
+  });
+  it('reads the passenger’s discounts every 30 s, and when the trip changes', async () => {
+    const mock = backend();
+    const { result } = await mount();
+    const reads = () =>
+      mock.fetcher.mock.calls.filter(([url]) => url.endsWith('/discounts')).length;
+    expect(result.current.discounts).toEqual([]);
+    await act(() => result.current.createProfile('passenger', 'Ana'));
+    expect(result.current.discounts.map((d) => d.id)).toEqual(['g1']);
+    const first = reads();
+    await tick();
+    expect(reads()).toBe(first);
+    await act(() => result.current.requestTrip(zones[0], zones[1]));
+    expect(reads()).toBe(first + 1);
+    mock.discounts([]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30000);
+    });
+    expect(result.current.discounts).toEqual([]);
   });
   it('keeps driver location fresh while a passenger profile also exists', async () => {
     const { fetcher } = backend();

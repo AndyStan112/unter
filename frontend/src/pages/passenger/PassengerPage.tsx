@@ -10,10 +10,11 @@ import { LocationPicker } from '../../components/ride/LocationPicker';
 import { RouteFields } from '../../components/ride/RouteFields';
 import { ProfileForm } from '../../components/ride/ProfileForm';
 import { TripCard } from '../../components/ride/TripCard';
+import { DiscountBanner } from '../../components/ride/DiscountBanner';
 import { money } from '../../components/ride/EarningsCard';
 import type { Point } from '../../types/ride';
 export default function PassengerPage() {
-  const { session, zones, trips, assignedDriver, online, busy, requestTrip } = useRide();
+  const { session, zones, trips, assignedDriver, online, busy, requestTrip, discounts } = useRide();
   const [pickup, setPickup] = useState<Point | null>(null),
     [dropoff, setDropoff] = useState<Point | null>(null);
   const [editing, setEditing] = useState<'pickup' | 'dropoff' | null>(null),
@@ -27,7 +28,9 @@ export default function PassengerPage() {
   const trip = trips.passenger,
     active = !!trip && !isTerminal(trip);
   const showTrip = !!trip && (active || trip.id !== dismissed);
-  const estimate = useRidePlan(active || !session.profiles.passenger ? null : pickup, dropoff);
+  const rider = session.profiles.passenger;
+  const estimate = useRidePlan(active || !rider ? null : pickup, dropoff, false, rider?.id);
+  const off = estimate.plan?.discount_amount ? estimate.plan : null;
   const freshDriver =
     assignedDriver?.position_updated_at &&
     Date.now() - Date.parse(assignedDriver.position_updated_at) < 120000
@@ -107,6 +110,7 @@ export default function PassengerPage() {
             <Typography variant="h3" component="h1">
               Where to?
             </Typography>
+            <DiscountBanner discounts={discounts} />
             <RouteFields
               pickup={pickup}
               dropoff={dropoff}
@@ -135,11 +139,23 @@ export default function PassengerPage() {
                   </Typography>
                 </Box>
                 <Box sx={{ textAlign: 'right' }}>
+                  {off && (
+                    <Typography
+                      variant="body2"
+                      color="text.secondary"
+                      sx={{ textDecoration: 'line-through' }}
+                      aria-label={`Before discount ${money(off.fare_before_discount)}`}
+                    >
+                      {money(off.fare_before_discount)}
+                    </Typography>
+                  )}
                   <Typography fontWeight={750}>
                     {estimate.plan ? money(estimate.plan.fare) : estimate.loading ? '…' : '—'}
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
-                    Estimated fare
+                    {off?.discount
+                      ? `${Number(off.discount.percent)}% off · estimated`
+                      : 'Estimated fare'}
                   </Typography>
                 </Box>
               </Stack>

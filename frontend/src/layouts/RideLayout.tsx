@@ -286,7 +286,9 @@ function Content() {
             </IconButton>
           </Stack>
           {panel === 'earnings' && <EarningsCard earnings={earnings} />}
-          {panel === 'history' && <TripHistory trips={history[role] || []} zones={zones} />}
+          {panel === 'history' && (
+            <TripHistory trips={history[role] || []} zones={zones} role={role} />
+          )}
           {panel === 'settings' &&
             (profile ? (
               <NotificationSettings role={role} />
