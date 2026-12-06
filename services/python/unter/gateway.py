@@ -5,11 +5,13 @@ import os
 import re
 from pathlib import Path
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response, JSONResponse
 from .auth import BasicAuth, basic_header
 from .frontend import FrontendFiles
 from .places import router as places_router
+from .clerk_auth import ClerkAuth, PUBLISHABLE_KEY, core, profiles, require, ride_access, roles
+from .checkout import start_checkout, webhook
 
 async def reconcile_approvals():
     while True:
@@ -37,7 +39,7 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 # Static assets contain no private data; only /ride/ is an installable offline shell.
-# All application data and actions require this one administrator login.
+
 
 
 @app.get('/healthz')
@@ -45,7 +47,64 @@ def health():
     return {'status': 'ok'}
 
 api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-api.add_middleware(BasicAuth, kind='ADMIN', csrf=True)
+if PUBLISHABLE_KEY:
+    api.add_middleware(ClerkAuth)
+else:
+    api.add_middleware(BasicAuth, kind='ADMIN', csrf=True)
+
+
+@app.get('/api/auth-config')
+def auth_config():
+    return JSONResponse({'publishable_key': PUBLISHABLE_KEY}, headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/stripe/webhook')
+async def stripe_webhook(request: Request):
+    try:
+        return await webhook(request)
+    except httpx.HTTPError:
+        raise HTTPException(503, 'Payment service temporarily unavailable') from None
+
+
+@api.get('/me')
+async def me(request: Request):
+    if not PUBLISHABLE_KEY:
+        raise HTTPException(404)
+    subject = request.state.subject
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            return {'id': subject, 'roles': roles(subject), 'profiles': await profiles(client, subject)}
+    except httpx.HTTPError:
+        raise HTTPException(503, 'Ride service temporarily unavailable') from None
+
+
+@api.post('/trips/{trip_id}/checkout')
+async def checkout(trip_id: str, request: Request):
+    if not PUBLISHABLE_KEY or not UUID_TEXT.fullmatch(trip_id):
+        raise HTTPException(404)
+    try:
+        return await start_checkout(trip_id, request)
+    except httpx.HTTPError:
+        raise HTTPException(503, 'Payment service temporarily unavailable') from None
+
+
+@api.get('/trips/{trip_id}/driver')
+async def assigned_driver(trip_id: str, request: Request):
+    if not UUID_TEXT.fullmatch(trip_id):
+        raise HTTPException(404)
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            trip = await core(client, 'GET', '/trips/' + trip_id)
+            if PUBLISHABLE_KEY:
+                entries = await profiles(client, request.state.subject)
+                require(entries.get('passenger', {}).get('id') == trip['rider_id'])
+            if not trip['driver_id'] or trip['status'] not in ('ASSIGNED', 'PICKED_UP'):
+                raise HTTPException(404)
+            driver = await core(client, 'GET', '/drivers/' + trip['driver_id'])
+            return {key: value for key, value in driver.items() if key != 'current_trip_id'}
+    except httpx.HTTPError:
+        raise HTTPException(503, 'Ride service temporarily unavailable') from None
+
 api.include_router(places_router)
 
 # Worker and agent routes are listed one by one. Every other /api path belongs to core, which
@@ -88,6 +147,8 @@ async def decide(report_id: str, request: Request):
     so they can't be changed on the way. Approving creates and approves the proposal in core with
     the gateway's login, which is what creates the surge rule or incentive. The agent never does.
     """
+    if PUBLISHABLE_KEY:
+        require("admin" in roles(request.state.subject))
     if not UUID_TEXT.fullmatch(report_id):
         return JSONResponse({'detail': 'Not found'}, 404)
     raw = await request.body()
@@ -143,7 +204,7 @@ async def apply_decision(report_id: str, proposal_id: str, decision: str):
 async def forward(path: str, request: Request):
     segments = path.split('/')
     # Plain names and ids only: no '..', empty or encoded segments reach a backend.
-    if not all(SEGMENT.fullmatch(segment) for segment in segments):
+    if segments[0] == "internal" or not all(SEGMENT.fullmatch(segment) for segment in segments):
         return JSONResponse({'detail': 'Not found'}, 404)
     if segments[0] in ROUTES:
         env, default, target, methods = ROUTES[segments[0]]
@@ -153,14 +214,17 @@ async def forward(path: str, request: Request):
     else:
         base, target = os.getenv('CORE_URL', 'http://core:8080'), '/' + path
     query = request.url.query
-    url = base + target + ('?' + query if query else '')
     payload = await request.body()
     if len(payload) > 16384:
         return JSONResponse({'detail': 'Request too large'}, 413)
     try:
         async with httpx.AsyncClient(timeout=115) as client:
-            response = await client.request(request.method, url,
-                content=payload, headers={'Authorization': basic_header(), 'Content-Type': 'application/json'})
+            extra_headers = {}
+            if PUBLISHABLE_KEY:
+                query, payload, extra_headers = await ride_access(client, request, segments, payload, UUID_TEXT)
+            url = base + target + ('?' + query if query else '')
+            response = await client.request(request.method, url, content=payload,
+                headers={'Authorization': basic_header(), 'Content-Type': 'application/json', **extra_headers})
         # Backend responses are controlled JSON; never forward service auth challenges.
         return Response(response.content, status_code=response.status_code, media_type='application/json')
     except httpx.HTTPError:

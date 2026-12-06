@@ -50,7 +50,11 @@ export function NotificationSettings({ role }: { role: Role }) {
       let subscription = await registration.pushManager.getSubscription();
       if (enabled) {
         if (subscription) {
-          await api('push-unsubscribe', 'POST', { endpoint: subscription.endpoint });
+          await api('push-unsubscribe', 'POST', {
+            endpoint: subscription.endpoint,
+            role,
+            profile_id: profile.id,
+          });
           await subscription.unsubscribe();
         }
         localStorage.removeItem('unter-push-profile');

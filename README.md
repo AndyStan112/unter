@@ -15,24 +15,19 @@ and request a trip. The driver can accept or decline, confirm pickup and complet
 the passenger can follow progress and cancel before pickup. Keep the driver app
 open: it polls every 2.5 seconds and sends location roughly every 7.5 seconds.
 
-This uses the current development API's shared Basic Auth, not private user accounts.
-Profile IDs are browser-local identifiers, not authentication credentials. Real accounts
-and role-based authorization require backend changes before public use. Pickup and destination can be searched by address, selected from zone centers or pinned on the
-interactive Leaflet / OpenStreetMap map. Road routes show distance, estimated travel time and
-step-by-step directions; drivers can open live navigation. Pickup ETAs use fresh driver positions.
-Estimates exclude live traffic. When routing is unavailable, dashed straight-line connections
-are labelled and ETA is unavailable. Static assets contain no credentials; requests use same-origin `/api/`
-and the gateway's required mutation header.
+With Clerk configured, passengers, drivers, and operators sign in with individual accounts.
+The gateway checks roles and ride ownership. Pickup and destination can be searched by address,
+selected from zone centers or pinned on the interactive map. Road routes show distance,
+estimated travel time and step-by-step directions. Pickup ETAs use fresh driver positions.
+Estimates exclude live traffic.
 
-## Mock earnings and payments
+## Earnings and payments
 
-Drivers see an all-time mock balance, today's earnings (Europe/Bucharest), completed ride count,
-fare/bonus totals and their last 50 settlements. Earnings are the full fare plus the newest
-incentive active in the pickup zone at acceptance; the bonus is locked then and is not deducted
-from the passenger fare. Completion settles both once in the same transaction, even if retried.
-Cancellation and unmatched requests earn nothing. No real charges, withdrawals or transfers occur.
-Passenger and driver history survives reloads; profiles still live in browser storage.
-Existing completed rides are backfilled with their stored fare and zero historical bonus.
+The passenger pays the discounted fare through Stripe Checkout after the ride. Unter keeps 10%
+of that fare and records the remaining amount as driver earnings. Any incentive bonus active at
+acceptance is locked separately. Completion records earnings once even when retried. Cancelled
+and unmatched rides earn nothing. Drivers can see their earnings and trip history. Existing
+completed rides keep their recorded earnings. Driver transfers are handled outside Unter.
 
 Report approval is atomic in core under a permanent `(report_id, proposal_id)` key. Replays return
 the same proposal, including after expiration. The gateway reconciles interrupted approvals every
@@ -230,7 +225,7 @@ These checks create profiles, trips, reports and rules. Use an isolated stack wi
 disabled and other drivers offline. `compose.test.yaml` is test-only and is never deployed.
 The dashboard browser check opens the rider pages (overview, rider reports, both schedules) and saves
 a discount policy through its confirmation, then restores the values it changed. The ride browser check exercises address selection, estimated fare, road guidance, the full ride lifecycle,
-mock earnings/history, mobile layout, reload recovery and service-worker cache isolation. It also gives
+earnings/history, mobile layout, reload recovery and service-worker cache isolation. It also gives
 its passenger a discount (written straight into core) and checks the banner, the discounted estimate and
 price, and that the driver earns the full fare.
 
@@ -260,3 +255,41 @@ revisions safely adopt compatible existing tables without losing their records.
 
 See [database migrations](docs/database-migrations.md) for current-version commands,
 adding migrations, using another local database, migration tests and dump/restore.
+
+### Clerk sign-in and Stripe Checkout
+
+Set `CLERK_PUBLISHABLE_KEY` to the publishable key from your Clerk development
+instance. For Docker Compose, use the root `.env`. The gateway verifies session
+signatures against Clerk's JWKS and accepts only origins in
+`CLERK_ALLOWED_ORIGINS` (space-separated). It exposes the publishable key to
+the browser at runtime.
+
+1. Open `http://localhost:5180/ride/passenger` and sign up with Clerk.
+2. In your Clerk instance, open **Users** and copy the Clerk user IDs. Add trusted
+   administrator IDs to `CLERK_ADMIN_IDS` and approved driver IDs to
+   `CLERK_DRIVER_IDS`, separated by spaces. Recreate the gateway
+   (`docker compose up -d --force-recreate gateway`). Passengers can create
+   a profile as soon as they sign in. The dashboard is at `/` and the driver
+   app is at `/ride/driver`. Ride profiles created with Clerk follow the
+   account across devices. Existing demo profiles remain separate.
+3. Put the sandbox API key in `STRIPE_SECRET_KEY` in the same `.env`.
+   Log the Stripe CLI into that sandbox and run:
+
+   ```sh
+   stripe listen --events checkout.session.completed,checkout.session.expired --forward-to http://localhost:5180/api/stripe/webhook
+   ```
+
+   Add the signing secret shown by the listener as `STRIPE_WEBHOOK_SECRET`
+   and recreate the gateway. Keep the listener running. Use the same origin
+   in `UNTER_PUBLIC_ORIGIN` for the Checkout return URL. For a public deployment,
+   register an HTTPS snapshot webhook for those events at `/api/stripe/webhook`
+   and configure the deployed endpoint's signing secret.
+4. Complete a trip and use **Pay with Stripe** in the passenger app with a
+   [Stripe test card](https://docs.stripe.com/testing#cards). A signed Stripe
+   event marks the trip paid. The driver sees the fare after the 10% Unter
+   commission, with bonuses tracked separately. Unter collects the payment.
+   The earnings ledger records amounts for later settlement.
+
+Keep secrets in local `.env` or the deployment's secret store. The existing
+Basic Auth configuration remains available for local demos when Clerk is unset
+and for the machine-facing MCP endpoint.

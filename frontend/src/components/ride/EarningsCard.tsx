@@ -1,4 +1,4 @@
-import { Box, Chip, Divider, Stack, Typography } from '@mui/material';
+import { Box, Divider, Stack, Typography } from '@mui/material';
 import type { DriverEarnings } from '../../types/ride';
 export const money = (value: number | string) => `${Number(value).toFixed(2)} RON`;
 export function EarningsCard({ earnings }: { earnings: DriverEarnings | null }) {
@@ -7,10 +7,7 @@ export function EarningsCard({ earnings }: { earnings: DriverEarnings | null }) 
   return (
     <Stack spacing={2.5}>
       <Box>
-        <Stack direction="row" spacing={1} alignItems="center">
-          <Typography color="text.secondary">Balance</Typography>
-          <Chip label="Demo" size="small" variant="outlined" />
-        </Stack>
+        <Typography color="text.secondary">Recorded earnings</Typography>
         <Typography sx={{ fontSize: 40, fontWeight: 750, letterSpacing: '-.05em', mt: 0.5 }}>
           {money(earnings.balance)}
         </Typography>

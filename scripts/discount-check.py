@@ -358,7 +358,9 @@ def main():
         assert Decimal(str(accepted['price'])) == before - Decimal(str(accepted['discount_amount']))
         assert done['price'] == accepted['price'] and done['discount_id'] == grant_id
         earned = call('GET', f'/drivers/{driver_id}/earnings')
-        assert Decimal(str(earned['fares'])) == fares + before, 'the driver must earn the whole fare'
+        net = Decimal(str(accepted['price']))
+        commission = (net * Decimal('0.10')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        assert Decimal(str(earned['fares'])) == fares + net - commission
         assert left(rider_id) == [(grant_id, 1)]
 
         accepted, cancelled = ride(rider_id, driver_id, 'cancel')

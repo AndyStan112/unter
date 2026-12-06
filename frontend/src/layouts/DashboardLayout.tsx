@@ -1,3 +1,4 @@
+import { AccountButton, useAccount } from '../app/AuthGate';
 import { useLoadingSignal } from '../hooks/LoadingProvider';
 import { useState } from 'react';
 import {
@@ -26,7 +27,7 @@ import LocalOfferRounded from '@mui/icons-material/LocalOfferRounded';
 import MenuRounded from '@mui/icons-material/MenuRounded';
 import RefreshRounded from '@mui/icons-material/RefreshRounded';
 import ArrowOutwardRounded from '@mui/icons-material/ArrowOutwardRounded';
-import { Link, NavLink, Outlet, useLocation } from 'react-router';
+import { Link, Navigate, NavLink, Outlet, useLocation } from 'react-router';
 import { DashboardProvider, useDashboard } from '../hooks/DashboardProvider';
 const navigation = [
   { path: '/', title: 'Overview', icon: DashboardRounded },
@@ -162,6 +163,7 @@ function Content() {
             >
               Refresh
             </Button>
+            <AccountButton />
           </Toolbar>
         </AppBar>
         {(loading || busy) && <LinearProgress />}
@@ -191,6 +193,8 @@ function Content() {
   );
 }
 export default function DashboardLayout() {
+  const account = useAccount();
+  if (account && !account.roles.includes('admin')) return <Navigate to="/ride/passenger" replace />;
   return (
     <DashboardProvider>
       <Content />

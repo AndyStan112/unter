@@ -11,7 +11,7 @@ import os
 import subprocess
 import uuid
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import httpx
 from dotenv import load_dotenv
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -140,11 +140,14 @@ async def main():
         completed = await asyncio.gather(*(request('POST',f"/trips/{trip['id']}/complete",{'driver_id':did}) for _ in range(8)))
         assert all(t['status']=='COMPLETED' for t in completed)
         earnings = await request('GET',f'/drivers/{did}/earnings')
-        expected = Decimal(str(completed[0]['price'])) + Decimal('4.5')
+        amount = Decimal(str(completed[0]['price']))
+        commission = (amount * Decimal('0.10')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        assert Decimal(str(completed[0]['commission'])) == commission
+        expected = amount - commission + Decimal('4.5')
         assert Decimal(str(earnings['balance']))==expected and earnings['completed_trips']==1
-        assert Decimal(str(earnings['today']))==expected and earnings['mode']=='mock'
+        assert Decimal(str(earnings['today']))==expected and earnings['mode']=='recorded'
         assert len(earnings['entries'])==1 and earnings['entries'][0]['payment_status']=='mock_settled'
-        assert Decimal(str(earnings['entries'][0]['fare']))==Decimal(str(completed[0]['fare_before_discount']))
+        assert Decimal(str(earnings['entries'][0]['fare']))==Decimal(str(completed[0]['driver_fare']))
         # Eight concurrent completions count the trip once in the rider's usage.
         usage = await request('GET',f'/riders/{rid}')
         assert usage['completed_trips']==1

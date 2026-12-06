@@ -8,7 +8,20 @@ export class ApiError extends Error {
   }
 }
 
+let tokenProvider: (() => Promise<string | null>) | undefined;
+
+export function setTokenProvider(provider: () => Promise<string | null>) {
+  tokenProvider = provider;
+  return () => {
+    if (tokenProvider === provider) tokenProvider = undefined;
+  };
+}
+
 export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const provider = tokenProvider;
+  const token = provider ? await provider() : null;
+  if (provider && (!token || provider !== tokenProvider))
+    throw new ApiError('Sign in to continue.', 401);
   let response: Response;
   try {
     response = await fetch(`/api/${path}`, {
@@ -16,7 +29,11 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
       credentials: 'same-origin',
       cache: 'no-store',
       signal: AbortSignal.timeout(/^run(\?|$)/.test(path) ? 120000 : 15000),
-      headers: { 'Content-Type': 'application/json', 'X-Unter-Request': '1' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Unter-Request': '1',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   } catch {

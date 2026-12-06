@@ -8,7 +8,7 @@ import win.windogs.unter.Zones.Position;
 
 /**
  * Fare = (5.00 RON + 2.50 RON per booked road km (straight-line fallback when unavailable)) × the pickup zone's surge multiplier.
- * The rider then pays the fare minus their best discount, if any; the driver earns the whole fare.
+ * The rider then pays the fare minus their best discount, if any; the platform takes a commission on the amount due.
  */
 @Component
 public class Pricing {
@@ -27,6 +27,10 @@ public class Pricing {
     }
     public BigDecimal price(double distanceMeters, BigDecimal surge) {
         return BASE.add(PER_KM.multiply(BigDecimal.valueOf(distanceMeters/1000))).multiply(surge).setScale(2,RoundingMode.HALF_UP);
+    }
+
+    static BigDecimal commission(BigDecimal price) {
+        return price.multiply(new BigDecimal("0.10")).setScale(2,RoundingMode.HALF_UP);
     }
 
     /** A discount taken off one fare: which grant, its terms, and the amount in RON. */

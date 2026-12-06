@@ -41,7 +41,7 @@ public class Auth extends OncePerRequestFilter {
             res.setStatus(401); res.setHeader("WWW-Authenticate", "Basic realm=\"Unter service\""); return;
         }
         res.setHeader("Cache-Control", "no-store");
-        if (isReader && !READ_METHODS.contains(req.getMethod())) {
+        if (isReader && (!READ_METHODS.contains(req.getMethod()) || req.getRequestURI().startsWith("/internal/"))) {
             res.setStatus(403); res.setContentType("application/json");
             res.getWriter().write("{\"error\":\"read_only\",\"message\":\"This login can only read\"}");
             return;

@@ -17,9 +17,11 @@ public class Riders {
     public record NewRider(@NotBlank @Size(max=80) String name) {}
 
     @PostMapping("/riders") @ResponseStatus(HttpStatus.CREATED)
-    public Rider create(@Valid @RequestBody NewRider rider) {
+    public Rider create(@Valid @RequestBody NewRider rider, @RequestHeader(value="X-Unter-Clerk-Subject", required=false) String subject) {
         UUID id=UUID.randomUUID();
-        db.update("INSERT INTO riders(id,name) VALUES (?,?)",id,rider.name());
+        int inserted=db.update("INSERT INTO riders(id,name,clerk_subject) VALUES (?,?,?) ON CONFLICT (clerk_subject) DO NOTHING",id,rider.name(),subject);
+        if (inserted==0)
+            return get(db.queryForObject("SELECT id FROM riders WHERE clerk_subject=?",UUID.class,subject));
         return get(id);
     }
     @GetMapping("/riders/{id}") public Rider get(@PathVariable UUID id) {

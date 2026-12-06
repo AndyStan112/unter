@@ -124,6 +124,13 @@ services:
     environment:
       <<: [*auth, *reader]
       SERVICE_MODULE: gateway
+      CLERK_PUBLISHABLE_KEY: ${CLERK_PUBLISHABLE_KEY:-}
+      CLERK_ALLOWED_ORIGINS: ${CLERK_ALLOWED_ORIGINS:-http://localhost:5180 http://localhost:5173}
+      CLERK_ADMIN_IDS: ${CLERK_ADMIN_IDS:-}
+      CLERK_DRIVER_IDS: ${CLERK_DRIVER_IDS:-}
+      UNTER_PUBLIC_ORIGIN: ${UNTER_PUBLIC_ORIGIN:-http://localhost:5180}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       ADMIN_USERNAME: ${ADMIN_USERNAME:?}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?}
       GEOCODING_URL: ${GEOCODING_URL:-https://photon.komoot.io}

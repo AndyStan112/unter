@@ -1,3 +1,4 @@
+import { TripPayment } from './TripPayment';
 import { Box, Divider, Stack, Typography } from '@mui/material';
 import DirectionsCarOutlined from '@mui/icons-material/DirectionsCarOutlined';
 import { locationName } from './RouteFields';
@@ -38,10 +39,7 @@ export function TripHistory({ trips, zones, role }: { trips: Trip[]; zones: Zone
             {trip.price != null && trip.status === 'COMPLETED' && (
               <Box sx={{ textAlign: 'right' }}>
                 <Typography fontWeight={600} sx={{ whiteSpace: 'nowrap' }}>
-                  {/* Drivers earn the fare before discount; riders paid price. */}
-                  {money(
-                    role === 'driver' ? (trip.fare_before_discount ?? trip.price) : trip.price,
-                  )}
+                  {money(role === 'driver' ? (trip.driver_fare ?? trip.price) : trip.price)}
                 </Typography>
                 {role === 'passenger' && Number(trip.discount_amount || 0) > 0 && (
                   <Typography variant="caption" sx={{ color: '#8A0050', whiteSpace: 'nowrap' }}>
@@ -51,6 +49,11 @@ export function TripHistory({ trips, zones, role }: { trips: Trip[]; zones: Zone
               </Box>
             )}
           </Stack>
+          {role === 'passenger' && (
+            <Box sx={{ mt: 1 }}>
+              <TripPayment trip={trip} />
+            </Box>
+          )}
           <Divider sx={{ mt: 2 }} />
         </Box>
       ))}

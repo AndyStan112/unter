@@ -2,14 +2,12 @@
 
 No paid model or real payment calls. Uses browser-local profiles; leave other riders/drivers offline.
 The passenger gets a win-back discount (written straight into core, so only on a disposable stack):
-the banner, the crossed-out estimate, the discounted price for the rider and the full fare for the driver.
+the banner, the crossed-out estimate, the discounted price for the rider and the fare after commission for the driver.
 """
 import asyncio
 import base64
 import json
 import os
-import re
-from decimal import Decimal
 from pathlib import Path
 import subprocess
 import tempfile
@@ -199,12 +197,9 @@ async def main():
             await driver.click('Confirm pickup')
             await driver.click('Complete ride')
             await passenger.wait("document.body.innerText.includes('You’ve arrived')")
-            await driver.wait("document.body.innerText.includes('You earned')")
-            # The platform pays the discount: the driver earns the full fare, the rider pays less.
-            text = await driver.evaluate('document.body.innerText')
-            bonus = re.search(r'([0-9.]+) RON bonus included', text)
-            earned = Decimal('12.50') + (Decimal(bonus.group(1)) if bonus else 0)
-            assert f'{earned:.2f} RON' in text and '10.62' not in text, 'The driver must earn the full fare: ' + text[-500:]
+            await driver.wait("document.body.innerText.includes('Your earnings')")
+            # The commission on 10.62 RON rounds to 1.06 RON.
+            await driver.wait("document.body.innerText.includes('9.56 RON') && !document.body.innerText.includes('10.62 RON')")
             await passenger.wait("document.body.innerText.includes('10.62 RON') && document.body.innerText.includes('Includes a 1.88 RON discount · full fare 12.50 RON')")
             await passenger.snapshot('map-passenger-discount-arrived')
             for role,page in zip(('driver','passenger'),pages):
@@ -234,7 +229,7 @@ async def main():
                 assert not any(path.startswith(('/api','/mcp')) for path in cached)
             await driver.click('Go offline')
             print('PASS: full-screen map, draggable sheets, address/pin selection, phone/landscape/desktop layout, actual pointer interactions, complete ride, earnings/history panels, reload and cache isolation; '
-                  'discount banner, crossed-out estimate, discounted price for the rider, full fare for the driver, one use left')
+                  'discount banner, crossed-out estimate, discounted price for the rider, net fare for the driver, one use left')
         finally:
             if driver_id:
                 async with httpx.AsyncClient(base_url=BASE+'/api', auth=(os.environ['ADMIN_USERNAME'],os.environ['ADMIN_PASSWORD']), headers={'X-Unter-Request':'1'}, timeout=10) as client:

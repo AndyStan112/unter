@@ -4,7 +4,7 @@
 
 ## Basics
 
-- **Base URL:** `https://unter.windogs.win/api/<path>` from outside (mobile app, browser), with the admin Basic Auth. Inside the cluster it's `http://core:8080/<path>` with the service Basic Auth.
+- **Base URL:** `https://unter.windogs.win/api/<path>` from outside (mobile app, browser), with a Clerk bearer session when configured. Inside the cluster it's `http://core:8080/<path>` with the service Basic Auth.
 - **Mutations through the gateway** (POST/PATCH) need the header `X-Unter-Request: 1`.
 - **Format:** JSON with `snake_case` keys, UUID ids, UTC ISO-8601 times (`2026-11-02T08:15:30Z`), coordinates as `{"lat": 45.7537, "lon": 21.2257}`, money in RON.
 - **Errors:** `{"error": "<code>", "message": "<text>"}`.
@@ -27,7 +27,7 @@
 1. The rider requests a trip. `core` looks for the **nearest AVAILABLE driver whose position was updated in the last 2 minutes** and offers them the trip.
 2. The driver has **30 seconds** to accept. If they reject, don't answer, or go offline, the trip is offered to the next nearest driver. A driver is never offered the same trip twice.
 3. If no driver takes the trip within **2 minutes**, it becomes `UNMATCHED`.
-4. On accept, the price is fixed: **(5.00 RON + 2.50 RON per booked road km, with a labelled straight-line fallback when routing is unavailable) × the pickup zone's surge** (1.0 without surge), **minus the rider's best discount**: its percentage of that fare, rounded half up to 0.01 RON and at most its cap. The trip records `fare_before_discount`, `discount_amount` and `discount_id`. The driver earns the whole fare, and the platform pays the discount. A cancelled or unmatched trip gives its use back.
+4. On accept, the price is fixed: **(5.00 RON + 2.50 RON per booked road km, with a labelled straight-line fallback when routing is unavailable) × the pickup zone's surge** (1.0 without surge), **minus the rider's best discount**: its percentage of that fare, rounded half up to 0.01 RON and at most its cap. The trip records `fare_before_discount`, `discount_amount` and `discount_id`. Unter takes a 10% commission on the final fare, rounded half up to 0.01 RON. The trip records `commission` and `driver_fare`; the incentive bonus is tracked separately. A cancelled or unmatched trip gives its use back.
 5. At acceptance, core also snapshots the newest active pickup-zone incentive. The passenger fare excludes it.
 6. The driver picks up, then completes the trip, and is `AVAILABLE` again. Completion atomically records
    the fare + locked bonus in `driver_earnings` with `payment_status=mock_settled`. Repeated completion
@@ -80,7 +80,7 @@ A rider can have only one open trip at a time.
 | `POST /drivers/{id}/online` | | Driver. Already online or busy: no change |
 | `POST /drivers/{id}/offline` | | Driver. A pending offer is handed back. `409 driver_busy` during a trip |
 | `POST /drivers/{id}/location` | `{"lat", "lon"}` | `204`. Send every 5–10 s while online: without it the driver gets no offers |
-| `GET /drivers/{id}/earnings` | | Mock balance, fares, bonuses, today (Bucharest), completed count and last 50 settlements |
+| `GET /drivers/{id}/earnings` | | Recorded earnings, fares, bonuses, today (Bucharest), completed count and last 50 settlements |
 | `GET /drivers/{id}/offer` | | `{"offer", "trip", "estimated_price"}`, or `204` if none. Poll every 2–3 s |
 | `POST /offers/{id}/accept` | `{"driver_id"}` | `{"offer", "trip"}` (trip `ASSIGNED`, price fixed) |
 | `POST /offers/{id}/reject` | `{"driver_id"}` | Offer |
@@ -165,8 +165,8 @@ for them.
   `429` asks the user to wait, `503` leaves map selection usable.
 - `GET /api/push-key` returns the worker's public VAPID key.
 - `POST /api/push-subscriptions` accepts `{role,profile_id,subscription}` and upserts a browser's
-  subscription. `POST /api/push-unsubscribe` accepts `{endpoint}`. All require admin auth and the
-  mutation header. Endpoints are restricted to supported public browser push providers.
+  subscription. For Clerk sessions, `POST /api/push-unsubscribe` accepts
+  `{endpoint,role,profile_id}` and the gateway verifies ownership of the profile. Endpoints are restricted to supported public browser push providers.
 - `GET /pending-decisions` is an internal agent endpoint used by the gateway recovery loop; it is
   not proxied to browsers. Approval intent cannot be changed to rejection. Transient failures remain
   `applying`; definite core refusals become `failed` with an operator retry action. The agent has no
@@ -176,10 +176,9 @@ for them.
   distance stored at booking. Historic trips can have null distance/duration.
 - Trip JSON also includes `fare_before_discount` and `discount_amount` (preparing rider discounts, see
   [rider-discount-plan.md](rider-discount-plan.md)), and `discount_id`. `price` is what the rider
-  pays, and `fare_before_discount` is what the driver earns (the platform pays `discount_amount`). All
-  three are set on acceptance. Without a discount, `discount_amount` is 0 and `discount_id` is null.
+  pays, and `driver_fare` is the driver’s share after commission. These amounts are set on acceptance. Without a discount, `discount_amount` is 0 and `discount_id` is null.
   Trips accepted before discounts existed have a null `fare_before_discount`. `estimated_price` in
-  `GET /drivers/{id}/offer` is the fare before discount.
+  `GET /drivers/{id}/offer` estimates the driver’s share after the best available discount and commission.
 
 ## Events (RabbitMQ)
 

@@ -1,3 +1,4 @@
+import { useAccount } from '../app/AuthGate';
 import {
   createContext,
   useCallback,
@@ -69,7 +70,18 @@ const initialData: RideData = {
 const DISCOUNTS_EVERY = 30000;
 
 export function RideProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState(loadSession);
+  const account = useAccount();
+  const accountId = account?.id;
+  const [session, setSession] = useState(() => {
+    const saved = loadSession(accountId);
+    if (!account) return saved;
+    const tripIds: RideSession['tripIds'] = {};
+    for (const role of ['passenger', 'driver'] as const) {
+      if (account.profiles[role] && account.profiles[role]?.id === saved.profiles[role]?.id)
+        tripIds[role] = saved.tripIds[role];
+    }
+    return { ...saved, tripIds, profiles: account.profiles };
+  });
   const [data, setData] = useState<RideData>(initialData);
   const [busy, setBusy] = useState(false),
     [loading, setLoading] = useState(true);
@@ -92,15 +104,18 @@ export function RideProvider({ children }: { children: ReactNode }) {
     watch: null as number | null,
     mounted: true,
   });
-  const remember = useCallback((next: RideSession) => {
-    refs.current.session = next;
-    setSession(next);
-    try {
-      saveSession(next);
-    } catch {
-      setMessage('Couldn’t save your profile on this device.');
-    }
-  }, []);
+  const remember = useCallback(
+    (next: RideSession) => {
+      refs.current.session = next;
+      setSession(next);
+      try {
+        saveSession(next, accountId);
+      } catch {
+        setMessage('Couldn’t save your profile on this device.');
+      }
+    },
+    [accountId],
+  );
 
   const refresh = useCallback(async () => {
     if (!navigator.onLine) {
@@ -164,12 +179,17 @@ export function RideProvider({ children }: { children: ReactNode }) {
           trips[role] =
             role === 'driver' && trip.driver_id !== nextSession.profiles.driver?.id ? null : trip;
         } catch (error) {
-          if (!(error instanceof ApiError) || error.status !== 404) throw error;
+          if (!(error instanceof ApiError) || ![403, 404].includes(error.status)) throw error;
           trips[role] = null;
         }
       }
-      if (trips.passenger?.driver_id)
-        assignedDriver = await api<Driver>(`drivers/${trips.passenger.driver_id}`);
+      if (
+        trips.passenger?.driver_id &&
+        (!accountId || ['ASSIGNED', 'PICKED_UP'].includes(trips.passenger.status))
+      )
+        assignedDriver = await api<Driver>(
+          accountId ? `trips/${trips.passenger.id}/driver` : `drivers/${trips.passenger.driver_id}`,
+        );
       let discounts = current.data.discounts;
       const rider = nextSession.profiles.passenger;
       const key = `${rider?.id}:${trips.passenger?.id}:${trips.passenger?.status}`;
@@ -202,7 +222,7 @@ export function RideProvider({ children }: { children: ReactNode }) {
     } finally {
       if (refs.current.mounted) setLoading(false);
     }
-  }, [remember]);
+  }, [accountId, remember]);
 
   useEffect(() => {
     const current = refs.current;
@@ -216,7 +236,7 @@ export function RideProvider({ children }: { children: ReactNode }) {
     tick();
     const timer = window.setInterval(tick, 2500);
     const sync = () => {
-      const saved = loadSession();
+      const saved = loadSession(accountId);
       current.session = saved;
       setSession(saved);
       tick();
@@ -235,7 +255,7 @@ export function RideProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('storage', sync);
       if (current.watch !== null) navigator.geolocation.clearWatch(current.watch);
     };
-  }, [refresh]);
+  }, [accountId, refresh]);
 
   async function mutate(action: () => Promise<void>) {
     if (refs.current.locked) return;

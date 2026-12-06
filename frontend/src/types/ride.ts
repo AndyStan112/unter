@@ -30,7 +30,9 @@ export interface Trip {
   status: TripStatus;
   /** What the rider pays: fare_before_discount - discount_amount. Fixed when a driver accepts. */
   price: number | null;
-  /** The fare the driver earns (the platform pays any discount). */
+  driver_fare?: number | null;
+  paid?: boolean;
+  /** Fare before rider discounts. */
   fare_before_discount?: number | null;
   discount_amount?: number;
   discount_id?: string | null;
@@ -107,6 +109,6 @@ export interface DriverEarnings {
   balance: number;
   today: number;
   currency: 'RON';
-  mode: 'mock';
+  mode: 'mock' | 'recorded';
   entries: { trip_id: string; fare: number; bonus: number; total: number; settled_at: string }[];
 }

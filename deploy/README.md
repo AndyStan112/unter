@@ -42,6 +42,36 @@ Existing cluster-admin access is through `/home/andy/.kube/cube-studio.yaml` on 
 server. Its filename identifies the original bootstrap, not shared application
 configuration. No credential from that file is copied into this repository.
 
+## Clerk and Stripe on the public domain
+
+Configure a Clerk production instance for `unter.windogs.win`. Create the
+operator and approved driver accounts in that instance and use their Clerk
+user IDs for `CLERK_ADMIN_IDS` and `CLERK_DRIVER_IDS`. Separate multiple IDs
+with spaces. Passenger accounts can sign up directly.
+
+In Stripe Workbench, create an HTTPS snapshot webhook for
+`https://unter.windogs.win/api/stripe/webhook` with
+`checkout.session.completed` and `checkout.session.expired`. Use the API
+key and webhook signing secret from the same Stripe environment.
+
+From a trusted machine with Kubernetes access, put the Clerk publishable key,
+the two role lists, the Stripe API key, and the signing secret in a private
+env file outside the checkout. Use the variable names above and
+`CLERK_PUBLISHABLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
+Create or update only the integration Secret:
+
+```sh
+kubectl -n unter create secret generic unter-integrations \
+  --from-env-file=/path/to/private/unter-integrations.env --dry-run=client -o yaml \
+  | kubectl -n unter apply --server-side --field-manager=unter-integrations -f -
+kubectl -n unter rollout restart deployment/gateway
+kubectl -n unter rollout status deployment/gateway
+```
+
+The gateway sets the Clerk origin and Checkout return origin to
+`https://unter.windogs.win`. See [Clerk production setup](https://clerk.com/docs/guides/development/deployment/production)
+and [Stripe webhooks](https://docs.stripe.com/webhooks).
+
 ## Secrets and future changes
 
 `uv run --project services/python python scripts/sync-secrets.py` copies credentials

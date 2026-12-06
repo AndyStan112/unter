@@ -1,3 +1,4 @@
+import { TripPayment } from './TripPayment';
 import { useEffect, useState } from 'react';
 import {
   Avatar,
@@ -32,10 +33,9 @@ export function TripCard({ role, onDone }: { role: Role; onDone?: () => void }) 
   const seconds = incoming
     ? Math.max(0, Math.ceil((Date.parse(incoming.offer.expires_at) - now) / 1000))
     : 0;
-  // The rider pays price; the driver earns the fare before any discount (the platform pays it).
   const discount = role === 'passenger' ? Number(trip.discount_amount || 0) : 0;
   const price =
-    (role === 'driver' ? (trip.fare_before_discount ?? trip.price) : trip.price) ??
+    (role === 'driver' ? (trip.driver_fare ?? trip.price) : trip.price) ??
     incoming?.estimated_price;
   const waiting = ['REQUESTED', 'OFFERED'].includes(trip.status) && !incoming;
   const finished = isTerminal(trip);
@@ -77,17 +77,16 @@ export function TripCard({ role, onDone }: { role: Role; onDone?: () => void }) 
         <Stack direction="row" alignItems="center" justifyContent="space-between">
           <Box>
             <Typography variant="body2" color="text.secondary">
-              {trip.status === 'COMPLETED' && role === 'driver'
-                ? 'You earned'
-                : incoming
-                  ? 'Estimated fare'
-                  : 'Fare'}
+              {role === 'driver'
+                ? incoming
+                  ? 'Estimated earnings'
+                  : 'Your earnings'
+                : 'Total fare'}
             </Typography>
             <Typography sx={{ fontSize: 28, fontWeight: 750, letterSpacing: '-.04em' }}>
-              {money(Number(price) + (trip.status === 'COMPLETED' ? bonus : 0))}
+              {money(price)}
             </Typography>
           </Box>
-          <Chip label="Demo payment" size="small" variant="outlined" />
         </Stack>
       )}
       {discount > 0 && trip.fare_before_discount != null && (
@@ -97,9 +96,10 @@ export function TripCard({ role, onDone }: { role: Role; onDone?: () => void }) 
       )}
       {bonus > 0 && (
         <Typography variant="body2" color="text.secondary">
-          {money(bonus)} bonus {trip.status === 'COMPLETED' ? 'included' : 'on completion'}
+          {money(bonus)} bonus
         </Typography>
       )}
+      {role === 'passenger' && <TripPayment trip={trip} disabled={!online} />}
       {incoming ? (
         <Stack direction="row" spacing={1}>
           <Button

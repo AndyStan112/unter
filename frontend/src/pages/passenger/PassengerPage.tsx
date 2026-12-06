@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router';
 import { useEffect, useState } from 'react';
 import { Alert, Box, Button, Chip, Stack, Typography } from '@mui/material';
 import DirectionsCarRounded from '@mui/icons-material/DirectionsCarRounded';
@@ -14,6 +15,8 @@ import { DiscountBanner } from '../../components/ride/DiscountBanner';
 import { money } from '../../components/ride/EarningsCard';
 import type { Point } from '../../types/ride';
 export default function PassengerPage() {
+  const [params, setParams] = useSearchParams();
+  const checkout = params.get('checkout');
   const { session, zones, trips, assignedDriver, online, busy, requestTrip, discounts } = useRide();
   const [pickup, setPickup] = useState<Point | null>(null),
     [dropoff, setDropoff] = useState<Point | null>(null);
@@ -74,6 +77,12 @@ export default function PassengerPage() {
         onLocate={active ? undefined : locate}
       />
       <RideSheet label="Book a ride">
+        {checkout === 'success' && !trip?.paid && (
+          <Alert severity="info" onClose={() => setParams({}, { replace: true })}>
+            Checkout returned to Unter. Your ride will show Paid after Stripe confirms the payment.
+          </Alert>
+        )}
+
         {picking ? (
           <Stack spacing={2}>
             <Typography variant="h3" component="h1">
@@ -166,7 +175,7 @@ export default function PassengerPage() {
               </Alert>
             )}
             <Stack direction="row" alignItems="center" justifyContent="space-between">
-              <Chip label="Demo payment" size="small" variant="outlined" />
+              <Chip label="Pay after the ride" size="small" variant="outlined" />
               {estimate.plan && estimate.plan.surge_multiplier > 1 && (
                 <Typography variant="body2" color="text.secondary">
                   Busy area · {estimate.plan.surge_multiplier}×

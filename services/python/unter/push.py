@@ -76,12 +76,18 @@ def subscribe(body: Subscription):
 
 class Unsubscribe(BaseModel):
     endpoint: str = Field(max_length=2048)
+    role: Literal['driver', 'passenger'] | None = None
+    profile_id: uuid.UUID | None = None
 
 
 @router.post('/push-unsubscribe')
 def unsubscribe(body: Unsubscribe):
     with connect() as db:
-        db.execute('DELETE FROM push_subscriptions WHERE endpoint=%s', (body.endpoint,))
+        if body.role and body.profile_id:
+            db.execute('DELETE FROM push_subscriptions WHERE endpoint=%s AND role=%s AND profile_id=%s',
+                       (body.endpoint, body.role, body.profile_id))
+        else:
+            db.execute('DELETE FROM push_subscriptions WHERE endpoint=%s', (body.endpoint,))
     return {'status': 'disabled'}
 
 

@@ -19,7 +19,7 @@ public class Offers {
 
     public record Offer(UUID id, UUID tripId, UUID driverId, String status, Instant createdAt, Instant expiresAt, Instant respondedAt) {}
     public record OfferEvent(Trip trip, Offer offer) {}
-    /** estimatedPrice is what the driver would earn: the fare before any rider discount. */
+    /** estimatedPrice is what the driver would earn: the estimated fare after discount and commission. */
     public record DriverOffer(Offer offer, Trip trip, BigDecimal estimatedPrice) {}
 
     static Offer map(ResultSet rs, int row) throws SQLException {
@@ -36,7 +36,10 @@ public class Offers {
         List<Offer> pending=db.query("SELECT * FROM offers WHERE driver_id=? AND status='PENDING' AND expires_at > now()",Offers::map,id);
         if (pending.isEmpty()) return ResponseEntity.noContent().build();
         Trip trip=Trips.load(db,pending.get(0).tripId());
-        return ResponseEntity.ok(new DriverOffer(pending.get(0),trip,trip.distanceMeters()==null ? pricing.price(trip.pickup(),trip.dropoff(),pricing.surge(trip.zone())) : pricing.price(trip.distanceMeters(),pricing.surge(trip.zone()))));
+        BigDecimal surge=pricing.surge(trip.zone());
+        BigDecimal fare=trip.distanceMeters()==null ? pricing.price(trip.pickup(),trip.dropoff(),surge) : pricing.price(trip.distanceMeters(),surge);
+        BigDecimal net=fare.subtract(pricing.bestDiscount(trip.riderId(),fare).map(Pricing.AppliedDiscount::amount).orElse(BigDecimal.ZERO));
+        return ResponseEntity.ok(new DriverOffer(pending.get(0),trip,net.subtract(Pricing.commission(net))));
     }
     @PostMapping("/offers/{id}/accept") public OfferEvent accept(@PathVariable UUID id, @Valid @RequestBody ByDriver by) {
         return dispatch.accept(id,by.driverId());

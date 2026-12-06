@@ -1,3 +1,4 @@
+import { AccountButton, useAccount } from '../app/AuthGate';
 import { useState } from 'react';
 import {
   Alert,
@@ -185,6 +186,7 @@ function Content() {
           <Avatar sx={{ width: 52, height: 52, bgcolor: '#EDF0F3', color: 'text.primary' }}>
             {profile?.name.charAt(0) || 'U'}
           </Avatar>
+          <AccountButton />
           <IconButton aria-label="Close menu" onClick={close}>
             <CloseRounded />
           </IconButton>
@@ -301,6 +303,19 @@ function Content() {
   );
 }
 export default function RideLayout() {
+  const account = useAccount();
+  const location = useLocation();
+  const navigate = useNavigate();
+  if (account && location.pathname === '/ride/driver' && !account.roles.includes('driver'))
+    return (
+      <Stack alignItems="center" spacing={2} sx={{ p: 4 }}>
+        <Alert severity="info">
+          An administrator must approve your account before you can drive.
+        </Alert>
+        <Button onClick={() => navigate('/ride/passenger')}>Passenger app</Button>
+        <AccountButton />
+      </Stack>
+    );
   return (
     <ThemeProvider theme={rideTheme}>
       <RideProvider>

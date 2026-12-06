@@ -16,6 +16,13 @@ auth=[sec('SERVICE_USERNAME'),sec('SERVICE_PASSWORD')]
 reader=[sec('READER_USERNAME'),sec('READER_PASSWORD')]
 def optional(name): return {'name':name,'valueFrom':{'secretKeyRef':{'name':'unter-secrets','key':name,'optional':True}}}
 smtp=[optional(name) for name in ('SMTP_HOST','SMTP_PORT','SMTP_SECURITY','SMTP_USER','SMTP_PASSWORD','MAIL_FROM')]
+# Keep integration configuration separate from bootstrap database and service credentials.
+integrations=[
+    {'name':name,'valueFrom':{'secretKeyRef':{'name':'unter-integrations','key':name,'optional':True}}}
+    for name in ('CLERK_PUBLISHABLE_KEY','CLERK_ADMIN_IDS','CLERK_DRIVER_IDS',
+                 'STRIPE_SECRET_KEY','STRIPE_WEBHOOK_SECRET')
+]
+
 def database(name): return [env('DB_HOST','postgres'),env('DB_NAME',name),env('DB_USER',name),sec('DB_PASSWORD',name.upper()+'_DB_PASSWORD')]
 
 save('namespace.yaml',[
@@ -30,7 +37,9 @@ services={
  'agent':{'module':'agent','env':auth+reader+database('agent')+[sec('OPENAI_API_KEY'),sec('OPENAI_MODEL'),env('AGENT_MODE','live'),env('MAX_DAILY_RUNS','30'),env('AGNO_TELEMETRY','false'),sec('RABBITMQ_PASSWORD')],'memory':'768Mi'},
  # The mailer records delivery state in the agent database (report_deliveries), with the agent's login.
  'mailer':{'module':'mailer','env':database('agent')+[sec('RABBITMQ_PASSWORD')]+smtp,'memory':'256Mi','cpu_limit':'250m'},
- 'gateway':{'module':'gateway','env':auth+reader+[sec('ADMIN_USERNAME'),sec('ADMIN_PASSWORD'),env('GEOCODING_URL','https://photon.komoot.io')],'memory':'256Mi'},
+ 'gateway':{'module':'gateway','env':auth+reader+[sec('ADMIN_USERNAME'),sec('ADMIN_PASSWORD'),env('GEOCODING_URL','https://photon.komoot.io'),
+     env('CLERK_ALLOWED_ORIGINS','https://unter.windogs.win'),env('UNTER_PUBLIC_ORIGIN','https://unter.windogs.win')]
+     +integrations,'memory':'256Mi'},
 }
 for name, spec in services.items():
     port=spec.get('port',8000)

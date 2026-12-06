@@ -12,6 +12,9 @@ services:
       routing-fixture: {condition: service_started}
   gateway:
     environment:
+      CLERK_PUBLISHABLE_KEY: ''
+      STRIPE_SECRET_KEY: ''
+      STRIPE_WEBHOOK_SECRET: ''
       GEOCODING_URL: http://routing-fixture:8000
   mailer:
     environment:

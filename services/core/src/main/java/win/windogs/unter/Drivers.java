@@ -35,9 +35,11 @@ public class Drivers {
     }
 
     @PostMapping("/drivers") @ResponseStatus(HttpStatus.CREATED) @Transactional
-    public Driver create(@Valid @RequestBody NewDriver driver) {
+    public Driver create(@Valid @RequestBody NewDriver driver, @RequestHeader(value="X-Unter-Clerk-Subject", required=false) String subject) {
         UUID id=UUID.randomUUID();
-        db.update("INSERT INTO drivers(id,name) VALUES (?,?)",id,driver.name());
+        int inserted=db.update("INSERT INTO drivers(id,name,clerk_subject) VALUES (?,?,?) ON CONFLICT (clerk_subject) DO NOTHING",id,driver.name(),subject);
+        if (inserted==0)
+            return get(db.queryForObject("SELECT id FROM drivers WHERE clerk_subject=?",UUID.class,subject));
         Driver created=load(db,id);
         outbox.add("driver.created",new StatusEvent(created,null));
         return created;

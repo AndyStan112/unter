@@ -61,16 +61,26 @@ def test_kustomization_lists_every_manifest():
 
 def test_every_secret_reference_is_synced():
     required, optional = synced_keys()
+    integrations = {'CLERK_PUBLISHABLE_KEY', 'CLERK_ADMIN_IDS', 'CLERK_DRIVER_IDS',
+                    'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET'}
+    configured_integrations = set()
     for app, container in containers():
         for variable in container.get('env', []):
             ref = variable.get('valueFrom', {}).get('secretKeyRef')
             if not ref:
+                continue
+            if ref['name'] == 'unter-integrations':
+                assert app == 'gateway' and ref.get('optional')
+                assert variable['name'] == ref['key'] and ref['key'] in integrations
+                configured_integrations.add(ref['key'])
                 continue
             assert ref['name'] == 'unter-secrets'
             if ref.get('optional'):
                 assert ref['key'] in optional | required, f'{app}: optional {ref["key"]} is never synced'
             else:
                 assert ref['key'] in required, f'{app}: {ref["key"]} is not a required key in sync-secrets.py'
+
+    assert configured_integrations == integrations
 
 
 def egress():

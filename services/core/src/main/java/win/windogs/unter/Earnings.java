@@ -10,12 +10,9 @@ public class Earnings {
     private final JdbcTemplate db;
     public Earnings(JdbcTemplate db) { this.db=db; }
 
-    /**
-     * Called inside the trip completion transaction, never from a message consumer. The driver earns the
-     * fare before any rider discount: the platform pays the discount. Older trips have no such fare.
-     */
+    /** Records the agreed driver fare and bonus inside the completion transaction. */
     void settle(Trips.Trip trip) {
-        BigDecimal fare=trip.fareBeforeDiscount()==null ? trip.price() : trip.fareBeforeDiscount();
+        BigDecimal fare=trip.driverFare()==null ? trip.price() : trip.driverFare();
         db.update("INSERT INTO driver_earnings(trip_id,driver_id,fare,bonus) VALUES (?,?,?,?) ON CONFLICT (trip_id) DO NOTHING",
                 trip.id(),trip.driverId(),fare,trip.driverBonus());
     }
@@ -29,7 +26,7 @@ public class Earnings {
               coalesce(sum(total) FILTER (WHERE settled_at >= date_trunc('day',now() AT TIME ZONE 'Europe/Bucharest') AT TIME ZONE 'Europe/Bucharest'),0) AS today
             FROM driver_earnings WHERE driver_id=?""",id);
         Map<String,Object> result=new LinkedHashMap<>(totals);
-        result.put("currency","RON"); result.put("mode","mock");
+        result.put("currency","RON"); result.put("mode","recorded");
         result.put("entries",db.queryForList("SELECT * FROM driver_earnings WHERE driver_id=? ORDER BY settled_at DESC, trip_id LIMIT 50",id));
         return result;
     }
