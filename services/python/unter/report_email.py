@@ -1,12 +1,14 @@
 """Renders a report.ready event as an email: plain text plus HTML, every value escaped.
 
 Standard library only. The content comes from the report: summary, a per-zone metrics table,
-proposals grouped by zone, and the zones that were skipped. Times are shown in UTC.
+proposals grouped by zone, and the zones that were skipped. Times are shown in UTC. Rider reports
+(kind 'riders') have their own layout in rider_email.py.
 """
 from datetime import datetime
 from email.message import EmailMessage
 from email.utils import make_msgid
 from html import escape
+import sys
 
 APPROVAL = 'Nothing has been applied. A person approves proposals in the Unter dashboard.'
 METRICS = [  # (heading, how to show it from a zone summary)
@@ -124,11 +126,14 @@ def html_body(data: dict) -> str:
 
 
 def build_message(data: dict, sender: str) -> EmailMessage:
+    """The email for a report.ready event; its kind picks the layout (no kind: a zone report)."""
+    from . import rider_email  # imported here: it imports when() from this module
+    layout = rider_email if data.get('kind', 'zones') == 'riders' else sys.modules[__name__]
     message = EmailMessage()
-    message['Subject'] = subject(data)
+    message['Subject'] = layout.subject(data)
     message['From'] = sender
     message['To'] = ', '.join(data['recipients'])
     message['Message-ID'] = make_msgid(idstring=f"report-{data['report_id']}")
-    message.set_content(text_body(data))
-    message.add_alternative(html_body(data), subtype='html')
+    message.set_content(layout.text_body(data))
+    message.add_alternative(layout.html_body(data), subtype='html')
     return message

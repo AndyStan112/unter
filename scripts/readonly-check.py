@@ -20,7 +20,8 @@ assert not os.environ.get('SERVICE_PASSWORD'), 'The MCP container must not hold 
 core = httpx.Client(base_url=os.getenv('CORE_URL', 'http://core:8080'), timeout=15,
                     headers={'Authorization': basic_header('READER')})
 for path in ['/zones', '/trips?limit=5', '/drivers', '/surge', '/incentives', '/proposals',
-             '/stats/zones', '/stats/flows', '/stats/supply']:
+             '/stats/zones', '/stats/flows', '/stats/supply', '/discount-policy',
+             '/stats/riders', '/stats/discounts']:
     response = core.get(path)
     assert response.status_code == 200, f'GET {path} returned {response.status_code}'
 print('PASS: READER login reads core')
@@ -37,6 +38,8 @@ ATTEMPTS = [
     ('POST', f'/offers/{some_id}/accept', {'driver_id': some_id}),
     ('PUT', '/proposals', {}),
     ('DELETE', f'/proposals/{some_id}', None),
+    ('PUT', '/discount-policy', {}),
+    ('POST', '/discounts/run', None),
 ]
 for method, path, body in ATTEMPTS:
     response = core.request(method, path, json=body)

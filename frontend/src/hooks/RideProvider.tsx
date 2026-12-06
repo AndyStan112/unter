@@ -16,6 +16,7 @@ import type {
   Point,
   Profile,
   RideSession,
+  RiderDiscount,
   Role,
   Trip,
   Zone,
@@ -30,6 +31,8 @@ interface RideData {
   assignedDriver: Driver | null;
   trips: Partial<Record<Role, Trip | null>>;
   offer: DriverOffer | null;
+  /** The passenger's usable discounts, ending soonest first. */
+  discounts: RiderDiscount[];
 }
 interface RideContextValue extends RideData {
   session: RideSession;
@@ -59,7 +62,11 @@ const initialData: RideData = {
   assignedDriver: null,
   trips: {},
   offer: null,
+  discounts: [],
 };
+// Discounts change rarely: read them every 30 s, or sooner when the passenger's trip changes status
+// (a trip uses a discount when a driver accepts and gives it back if cancelled).
+const DISCOUNTS_EVERY = 30000;
 
 export function RideProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState(loadSession);
@@ -80,6 +87,8 @@ export function RideProvider({ children }: { children: ReactNode }) {
     lastLocation: 0,
     locked: false,
     poll: null as Promise<void> | null,
+    discountsAt: 0,
+    discountsKey: '',
     watch: null as number | null,
     mounted: true,
   });
@@ -161,8 +170,25 @@ export function RideProvider({ children }: { children: ReactNode }) {
       }
       if (trips.passenger?.driver_id)
         assignedDriver = await api<Driver>(`drivers/${trips.passenger.driver_id}`);
+      let discounts = current.data.discounts;
+      const rider = nextSession.profiles.passenger;
+      const key = `${rider?.id}:${trips.passenger?.id}:${trips.passenger?.status}`;
+      if (!rider) discounts = [];
+      else if (
+        key !== current.discountsKey ||
+        Date.now() - current.discountsAt >= DISCOUNTS_EVERY
+      ) {
+        try {
+          discounts = await api<RiderDiscount[]>(`riders/${rider.id}/discounts`);
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.status !== 404) throw error;
+          discounts = [];
+        }
+        current.discountsAt = Date.now();
+        current.discountsKey = key;
+      }
       if (nextSession !== current.session) remember(nextSession);
-      const next = { zones, driver, assignedDriver, trips, offer, earnings, history };
+      const next = { zones, driver, assignedDriver, trips, offer, earnings, history, discounts };
       current.data = next;
       if (current.mounted) {
         setData(next);

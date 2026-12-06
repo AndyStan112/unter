@@ -79,11 +79,14 @@ Current Alembic revisions:
 | agent | `agent_0003` | `report_deliveries` (written by the mailer, which uses the agent login) |
 | agent | `agent_0004` | `report_decisions` (approve/reject per reported proposal) |
 | agent | `agent_0005` | approval recovery failure state and error details |
+| agent | `agent_0006` | report kinds: `kind` on `schedule`, `report_settings` (a `riders` row, id 2), `runs` and `reports`; `report_settings.window_days`. Downgrading removes rider reports and their deliveries and decisions |
 | activity | `activity_0002` | VAPID identity, subscriptions and push delivery queue |
 | activity | `activity_0001` | `activity` (adopts the original table) |
 
 Core V8 adds durable report source keys; V9 adds the incentive snapshot and immutable earnings ledger;
-V10 stores booked road distance, duration and optional address labels. V9 backfills previously completed
+V10 stores booked road distance, duration and optional address labels. V11 adds the rider usage summary
+(backfilled from completed trips) and the fare before discount on trips; V12 adds the discount policy,
+grants and job runs ([db-schema.md](db-schema.md), "Rider discounts"). V9 backfills previously completed
 trips with their existing fare and zero bonus. It does not invent historical incentive eligibility.
 Later Python revisions add tables or compatible columns/check values. Upgrade all services together
 before enabling new workflows; an old gateway must not process new recoverable approval states.

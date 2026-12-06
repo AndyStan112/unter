@@ -31,7 +31,7 @@ public class Trips {
     }
 
     public record Trip(UUID id, UUID riderId, UUID driverId, String zone, Position pickup, Position dropoff, String status,
-                       BigDecimal surgeMultiplier, BigDecimal price, BigDecimal driverBonus, UUID incentiveId, Double distanceMeters, Double durationSeconds, String distanceSource, String pickupLabel, String dropoffLabel, Instant requestedAt, Instant assignedAt,
+                       BigDecimal surgeMultiplier, BigDecimal price, BigDecimal fareBeforeDiscount, BigDecimal discountAmount, UUID discountId, BigDecimal driverBonus, UUID incentiveId, Double distanceMeters, Double durationSeconds, String distanceSource, String pickupLabel, String dropoffLabel, Instant requestedAt, Instant assignedAt,
                        Instant pickedUpAt, Instant completedAt, Instant cancelledAt) {}
     public record TripEvent(Trip trip) {}
     public record NewTrip(@NotNull UUID riderId, @NotNull @Valid Point pickup, @NotNull @Valid Point dropoff, @Size(max=250) String pickupLabel, @Size(max=250) String dropoffLabel) {}
@@ -41,7 +41,7 @@ public class Trips {
     static Trip map(ResultSet rs, int row) throws SQLException {
         return new Trip(rs.getObject("id",UUID.class),rs.getObject("rider_id",UUID.class),rs.getObject("driver_id",UUID.class),rs.getString("zone"),
                 new Position(rs.getDouble("pickup_lat"),rs.getDouble("pickup_lon")),new Position(rs.getDouble("dropoff_lat"),rs.getDouble("dropoff_lon")),
-                rs.getString("status"),rs.getBigDecimal("surge_multiplier"),rs.getBigDecimal("price"),rs.getBigDecimal("driver_bonus"),rs.getObject("incentive_id",UUID.class),Rows.decimalDouble(rs,"distance_meters"),Rows.decimalDouble(rs,"duration_seconds"),rs.getString("distance_source"),rs.getString("pickup_label"),rs.getString("dropoff_label"),Rows.time(rs,"requested_at"),
+                rs.getString("status"),rs.getBigDecimal("surge_multiplier"),rs.getBigDecimal("price"),rs.getBigDecimal("fare_before_discount"),rs.getBigDecimal("discount_amount"),rs.getObject("discount_id",UUID.class),rs.getBigDecimal("driver_bonus"),rs.getObject("incentive_id",UUID.class),Rows.decimalDouble(rs,"distance_meters"),Rows.decimalDouble(rs,"duration_seconds"),rs.getString("distance_source"),rs.getString("pickup_label"),rs.getString("dropoff_label"),Rows.time(rs,"requested_at"),
                 Rows.time(rs,"assigned_at"),Rows.time(rs,"picked_up_at"),Rows.time(rs,"completed_at"),Rows.time(rs,"cancelled_at"));
     }
     static Trip load(JdbcTemplate db, UUID id) {
@@ -105,6 +105,9 @@ public class Trips {
         Trip trip=driversTrip(id,by.driverId(),"PICKED_UP");
         Trip completed=update("UPDATE trips SET status='COMPLETED', completed_at=now() WHERE id=? RETURNING *",trip.id());
         earnings.settle(completed);
+        // Only reached on the change to COMPLETED (a repeat returns above), so a trip is counted once.
+        db.update("UPDATE riders r SET completed_trips=r.completed_trips+1, last_completed_at=GREATEST(r.last_completed_at,t.completed_at) FROM trips t WHERE t.id=? AND r.id=t.rider_id",
+                completed.id());
         outbox.add("trip.completed",new TripEvent(completed));
         dispatch.freeDriver(trip.id());
         return completed;

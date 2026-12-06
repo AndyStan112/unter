@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { ridePlan } from '../services/ridePlanning';
 import type { Point, RidePlan } from '../types/ride';
-export function useRidePlan(start?: Point | null, end?: Point | null, moving = false) {
+export function useRidePlan(
+  start?: Point | null,
+  end?: Point | null,
+  moving = false,
+  riderId?: string,
+) {
   const lastRequest = useRef(0);
   const [plan, setPlan] = useState<RidePlan | null>(null);
   const [error, setError] = useState('');
@@ -21,7 +26,7 @@ export function useRidePlan(start?: Point | null, end?: Point | null, moving = f
     const fetchPlan = () => {
       lastRequest.current = Date.now();
       setLoading(true);
-      ridePlan({ lat: a, lon: b }, { lat: c, lon: d })
+      ridePlan({ lat: a, lon: b }, { lat: c, lon: d }, riderId)
         .then((value) => {
           if (active) {
             setPlan(value);
@@ -46,6 +51,6 @@ export function useRidePlan(start?: Point | null, end?: Point | null, moving = f
       active = false;
       clearTimeout(timer);
     };
-  }, [a, b, c, d, moving]);
+  }, [a, b, c, d, moving, riderId]);
   return { plan, error, loading };
 }

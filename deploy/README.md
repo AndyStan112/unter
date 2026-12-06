@@ -87,6 +87,78 @@ Order matters, because pods won't start while a Secret key they need is missing:
 core index are additive, and older code ignores them. The `mailer` deployment and its queues
 stay until the manifests are rolled back too. Emails already sent can't be recalled.
 
+## Upgrading to the rider discounts release
+
+This release adds automatic rider discounts and the rider report
+([rider-discount-plan.md](../docs/rider-discount-plan.md)):
+
+- **core:** Flyway `V11` (rider usage, with a backfill from completed trips, and the fare before
+  discount on trips) and `V12` (the discount policy, grants and job runs). The discount job runs
+  every 10 minutes, the first time 30 seconds after core starts. Also new: the stats and policy
+  endpoints.
+- **agent:** `agent_0006` (report kinds) and the rider report.
+- **MCP server:** five read-only rider tools.
+- **mailer:** the rider email.
+- **worker:** the push for a new grant.
+- **dashboard:** the Discounts page.
+- **ride app:** discounts and discounted estimates.
+
+**Nothing to prepare:** no new Secret keys, services, queues, network paths or quota. Everything
+the discounts need is in the `discount_policy` table. `test_deploy_manifests.py` confirms the
+manifests are unchanged.
+
+**Discounts start on their own.** The first policy version is enabled, with a 5000 RON monthly
+budget. About 30 seconds after the new core starts, it grants:
+
+- loyalty discounts for the current month to riders who spent at least 150 RON last month
+- win-back discounts to riders whose last ride was 30 to 90 days ago
+
+Riders with notifications on get a push. To stop new grants, turn the policy off on the
+**Discounts** page. Grants already made keep their terms until they end or are used up.
+
+1. **Release:** merge to `main`. All services ship in the same images and Flux applies them
+   together. On start, core runs `V11`/`V12` and the agent runs `agent_0006`. All of them are
+   additive. Trips accepted before the release keep a null `fare_before_discount`, and the apps
+   show their `price` instead.
+2. **Verify** (from the server, through the gateway with the admin login):
+   - `GET /api/discount-policy` returns version 1, `enabled: true`, `monthly_budget_ron: 5000`.
+   - Within a minute of core starting, `GET /api/stats/discounts` shows `latest_run`, and
+     `budget.this_month.reserved` covers the grants it made.
+   - The MCP tools list adds `rider_cohorts`, `discount_activity`, `discount_budget`,
+     `discount_policy` and `rider_snapshot` to the seven zone tools.
+   - `GET /api/schedule?kind=riders` exists and is disabled. Run it once with **Run rider report
+     now** under **Schedule & runs**. The report appears under **Reports → Riders**, with a
+     `delivery` status.
+3. **Settings:** set the rider report's window (days, default 7) and recipients under **Schedule &
+   runs**, then enable it. It runs Mondays at 08:00 UTC by default, and stays disabled until
+   someone enables it. Review the discount policy on the **Discounts** page; each save creates a
+   new version.
+
+**Rolling back:**
+
+- **Stop new grants first:** turn the policy off on the **Discounts** page.
+- **core:** `V11`/`V12` are additive, and the previous core ignores them. It charges the full
+  fare, so unused grants simply wait. There are two catches:
+  - A discounted trip that was accepted before the rollback and completes after it pays the
+    driver the discounted `price`, not the full fare. Roll back when no discounted trip is in
+    progress, or correct those drivers' earnings afterwards.
+  - The previous core doesn't keep `riders.last_completed_at` and `completed_trips` up to date.
+    Before rolling forward again, re-run `V11`'s backfill in the core database, so riders who rode
+    in between aren't treated as inactive:
+    ```sql
+    UPDATE riders r SET last_completed_at = t.last, completed_trips = t.n
+    FROM (SELECT rider_id, max(completed_at) AS last, count(*) AS n
+          FROM trips WHERE status = 'COMPLETED' GROUP BY rider_id) t
+    WHERE t.rider_id = r.id;
+    ```
+- **agent:** the previous agent doesn't know `agent_0006` and won't start on a database at that
+  revision. With the new image still running, run
+  `python -m unter.migrate downgrade agent_0005` in the agent pod, then restore the previous
+  manifests at once. A restart in between upgrades the database again. The downgrade deletes rider
+  reports and their deliveries; rider runs stay in the history.
+- **worker and mailer:** no migrations. The previous worker sends no push for grants. The previous
+  agent makes no rider reports, so the previous mailer never receives one.
+
 ## Rollback and persistence
 
 Restore a previous manifest snapshot on `deployments` to roll back a release. Flux

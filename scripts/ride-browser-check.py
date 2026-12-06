@@ -1,11 +1,15 @@
 """Chromium smoke test of real passenger/driver UI on a disposable test stack.
 
 No paid model or real payment calls. Uses browser-local profiles; leave other riders/drivers offline.
+The passenger gets a win-back discount (written straight into core, so only on a disposable stack):
+the banner, the crossed-out estimate, the discounted price for the rider and the full fare for the driver.
 """
 import asyncio
 import base64
 import json
 import os
+import re
+from decimal import Decimal
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,6 +20,17 @@ from websockets.asyncio.client import connect
 load_dotenv()
 BASE = os.getenv('UNTER_URL', 'http://localhost:5180').rstrip('/')
 PORT = 9341
+
+
+def grant_winback(rider_id):
+    """A 15 %, 10 RON cap, 2-ride win-back grant, as core's job would make it."""
+    statement = f"""INSERT INTO rider_discounts(id,rider_id,kind,tier,percent,max_discount,max_trips,starts_at,ends_at,budget_month,
+                                                period,policy_id,basis)
+        VALUES (gen_random_uuid(),'{rider_id}','winback',NULL,15,10,2,now(),now()+interval '14 days',
+                date_trunc('month', now() AT TIME ZONE 'Europe/Bucharest')::date,NULL,(SELECT max(id) FROM discount_policy),'{{}}')"""
+    result = subprocess.run(['docker','compose','exec','-T','postgres','psql','-At','-U','unter','-d','core','-v','ON_ERROR_STOP=1'],
+                            input=statement, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr[-500:]
 
 
 class Page:
@@ -138,6 +153,11 @@ async def main():
             driver_id = await driver.evaluate("JSON.parse(localStorage.getItem('unter-ride')).profiles.driver.id")
             rider_id = await passenger.evaluate("JSON.parse(localStorage.getItem('unter-ride')).profiles.passenger.id")
             await driver.wait("[...document.querySelectorAll('button')].some(b=>b.textContent==='Go online' && !b.disabled)")
+            grant_winback(rider_id)
+            await passenger.evaluate('window.__unterBeforeReload = true')
+            await passenger.command('Page.reload')
+            await passenger.wait("!window.__unterBeforeReload && document.body.innerText.includes('15% off your next 2 rides')")
+            await passenger.wait("document.body.innerText.includes('Welcome back · up to 10.00 RON a ride')")
             await passenger.snapshot('map-passenger-idle')
             await driver.snapshot('map-driver-idle')
             await passenger.click('Choose pickup')
@@ -153,6 +173,10 @@ async def main():
             await passenger.click('Choose destination')
             await passenger.click('Fabric')
             await passenger.wait("document.body.innerText.includes('12.50 RON')")
+            # 15 % of 12.50 is 1.875, rounded half up to 1.88: the rider sees 10.62 next to the crossed-out full fare.
+            await passenger.wait("document.body.innerText.includes('10.62 RON') && document.body.innerText.includes('15% off · estimated')")
+            assert await passenger.evaluate("getComputedStyle(document.querySelector('[aria-label=\"Before discount 12.50 RON\"]')).textDecorationLine==='line-through'")
+            await passenger.snapshot('map-passenger-discount')
             handle=await passenger.evaluate("(()=>{const r=document.querySelector('[aria-label=\"Expand ride details\"]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()")
             await passenger.drag(handle['x'],handle['y'],handle['x'],handle['y']-120)
             await passenger.wait("!!document.querySelector('[aria-label=\"Collapse ride details\"]')")
@@ -176,6 +200,13 @@ async def main():
             await driver.click('Complete ride')
             await passenger.wait("document.body.innerText.includes('You’ve arrived')")
             await driver.wait("document.body.innerText.includes('You earned')")
+            # The platform pays the discount: the driver earns the full fare, the rider pays less.
+            text = await driver.evaluate('document.body.innerText')
+            bonus = re.search(r'([0-9.]+) RON bonus included', text)
+            earned = Decimal('12.50') + (Decimal(bonus.group(1)) if bonus else 0)
+            assert f'{earned:.2f} RON' in text and '10.62' not in text, 'The driver must earn the full fare: ' + text[-500:]
+            await passenger.wait("document.body.innerText.includes('10.62 RON') && document.body.innerText.includes('Includes a 1.88 RON discount · full fare 12.50 RON')")
+            await passenger.snapshot('map-passenger-discount-arrived')
             for role,page in zip(('driver','passenger'),pages):
                 await page.layout()
                 await page.click('Done')
@@ -187,6 +218,9 @@ async def main():
                 await page.click('Open menu')
                 await page.click('Your rides')
                 await page.wait("document.body.innerText.includes('Completed')")
+                if role=='passenger':
+                    await page.wait("document.body.innerText.includes('−1.88 RON discount')")
+                    await page.snapshot('map-passenger-discount-history')
                 await page.click('Close panel')
                 await page.evaluate('window.__unterBeforeReload = true')
                 await page.command('Page.reload')
@@ -194,10 +228,13 @@ async def main():
                 await page.wait("!document.querySelector('[aria-label=\"Loading Unter\"]')")
                 await page.layout()
                 await page.click('Done')
+                if role=='passenger':
+                    await page.wait("document.body.innerText.includes('15% off your next ride')")  # one use left
                 cached=await page.evaluate("(async()=>{const names=await caches.keys();return (await Promise.all(names.map(async n=>(await(await caches.open(n)).keys()).map(r=>new URL(r.url).pathname)))).flat()})()")
                 assert not any(path.startswith(('/api','/mcp')) for path in cached)
             await driver.click('Go offline')
-            print('PASS: full-screen map, draggable sheets, address/pin selection, phone/landscape/desktop layout, actual pointer interactions, complete ride, earnings/history panels, reload and cache isolation')
+            print('PASS: full-screen map, draggable sheets, address/pin selection, phone/landscape/desktop layout, actual pointer interactions, complete ride, earnings/history panels, reload and cache isolation; '
+                  'discount banner, crossed-out estimate, discounted price for the rider, full fare for the driver, one use left')
         finally:
             if driver_id:
                 async with httpx.AsyncClient(base_url=BASE+'/api', auth=(os.environ['ADMIN_USERNAME'],os.environ['ADMIN_PASSWORD']), headers={'X-Unter-Request':'1'}, timeout=10) as client:

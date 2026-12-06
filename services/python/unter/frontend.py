@@ -5,7 +5,7 @@ from fastapi.staticfiles import StaticFiles
 class FrontendFiles(StaticFiles):
     async def get_response(self, path: str, scope):
         normalized = path.strip('/')
-        if normalized in {'reports', 'schedule', 'activity', 'proposals'}:
+        if normalized in {'reports', 'schedule', 'activity', 'proposals', 'discounts'}:
             path = 'index.html'
         elif normalized in {'ride/passenger', 'ride/driver'}:
             path = 'ride/index.html'

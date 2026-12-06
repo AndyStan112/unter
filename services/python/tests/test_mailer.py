@@ -1,3 +1,4 @@
+import copy
 import os
 import json
 import smtplib
@@ -18,6 +19,8 @@ DATA = {'report_id': 'r-1', 'run_id': 'run-1', 'source': 'schedule', 'recipients
         'skipped': [{'zone': 'Fabric', 'type': None, 'reason': 'only 5 requests (minimum 20)'}],
         'zones': [ZONE, {'zone': 'Centru', 'requests': 0, 'supply_now': {}}],
         'explained_by': 'model', 'model': 'gpt-test', 'note': None}
+QUIET_POLICY = {'id': 3, 'enabled': True, 'monthly_budget_ron': 5000.0, 'winback_percent': 15.0,
+                'winback_max_ron': 10.0, 'tier1_percent': 5.0, 'tier1_max_ron': 3.0, 'tier2_percent': 10.0, 'tier2_max_ron': 10.0}
 SMTP = mailer.Smtp(host='smtp.test', port=587, sender='Unter <reports@unter.test>')
 
 
@@ -40,6 +43,46 @@ def test_manual_runs_and_empty_reports_are_marked_in_the_subject():
     assert report_email.subject(DATA | {'source': 'manual', 'proposals': []}).endswith('no proposals [manual run]')
     text = report_email.text_body(DATA | {'proposals': [], 'skipped': []})
     assert 'No proposals for this window.' in text and 'SKIPPED' not in text
+
+
+def rider_data(**changes):
+    """A report.ready event of a rider report, built from the rider checks' quiet snapshot."""
+    from test_rider_checks import QUIET
+    from unter.analytics import rider_checks
+    snapshot = copy.deepcopy(QUIET)
+    for key, value in changes.items():
+        snapshot[key] = value
+    return {'report_id': 'r-2', 'run_id': 'run-2', 'source': 'schedule', 'recipients': ['ops@example.com'],
+            'kind': 'riders', 'generated_at': '2026-12-05T12:00:00Z', 'window': snapshot['window'],
+            'summary': 'Riders <are> fine & well.', 'cohorts': snapshot['riders'], 'discounts': snapshot['discounts'],
+            'budget': snapshot['budget'], 'policy': snapshot['policy'], 'warnings': rider_checks.warnings(snapshot),
+            'explained_by': 'template', 'model': None, 'note': 'fake mode: no model call'}
+
+
+def test_rider_reports_have_their_own_layout():
+    data = rider_data(policy=QUIET_POLICY | {'enabled': False})
+    message = report_email.build_message(data, SMTP.sender)
+    assert message['Subject'] == 'Unter rider report, 05 Dec 2026 12:00 UTC: 1 warning(s)'
+    text = message.get_body(('plain',)).get_content()
+    html = message.get_body(('html',)).get_content()
+    for body in (text, html):
+        assert 'Discounts are switched off while riders qualify' in body and 'win-back eligible riders 15' in body
+        assert 'Win-back eligible' in body and 'Below Tier 1' in body and 'Nov 2026' in body
+        assert '5,000.00 RON' in body and '3,500.00 RON' in body and '1,860.00 RON' in body
+        assert 'Policy version 3 (OFF): budget 5,000.00 RON a month' in body and 'win-back 15% up to 10.00 RON per trip' in body
+        assert 'Tier 1 5% up to 3.00 RON' in body and 'Nothing to approve' in body and '7 days' in body
+        assert 'Surge' not in body and 'approves proposals' not in body
+    assert 'Riders <are> fine & well.' in text
+    assert '<are>' not in html and 'Riders &lt;are&gt; fine &amp; well.' in html
+    assert '20%' in text, 'shares and rates as percentages (winback cap hit rate 2/10)'
+
+
+def test_a_rider_report_without_warnings_says_so():
+    data = rider_data() | {'source': 'manual'}
+    assert report_email.subject(data | {'kind': 'zones', 'proposals': []}).startswith('Unter surge')
+    message = report_email.build_message(data, SMTP.sender)
+    assert message['Subject'].endswith('no warnings [manual run]')
+    assert 'No warnings.' in message.get_body(('plain',)).get_content()
 
 
 class FakeDb:
@@ -80,6 +123,12 @@ async def test_sends_once_and_skips_duplicates():
     assert await mailer.handle(db, {'data': DATA}, SMTP, send) == 'sent'
     assert await mailer.handle(db, {'data': DATA}, SMTP, send) == 'duplicate'
     assert len(sent) == 1 and db.row['status'] == 'sent' and db.row['attempts'] == 1
+
+
+async def test_rider_reports_are_emailed_too():
+    db, (send, sent) = FakeDb(), sender()
+    assert await mailer.handle(db, {'data': rider_data()}, SMTP, send) == 'sent'
+    assert sent[0]['Subject'].startswith('Unter rider report') and sent[0]['To'] == 'ops@example.com'
 
 
 async def test_failures_retry_then_park():

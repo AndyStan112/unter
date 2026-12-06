@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from typing import Literal
+from zoneinfo import ZoneInfo
 from .common import connect
 
 router = APIRouter()
@@ -84,8 +85,38 @@ def unsubscribe(body: Unsubscribe):
     return {'status': 'disabled'}
 
 
+BUCHAREST = ZoneInfo('Europe/Bucharest')
+
+
+def instant(value):
+    return datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+
+
+def discount_notification(discount, now=None):
+    """A new grant, for the rider: until the grant ends, and at most a day, so a stale offer never arrives."""
+    now = now or datetime.now(timezone.utc)
+    ends = instant(discount['ends_at'])
+    expires = min(now + timedelta(hours=24), ends)
+    if expires <= now:
+        return None
+    percent, trips = f"{float(discount['percent']):g}%", int(discount['max_trips'])
+    rides = 'ride' if trips == 1 else f'{trips} rides'
+    cap = f"{float(discount['max_discount']):,.2f} RON"
+    # The last day it can be used: a loyalty grant ends at midnight on the 1st, which is "until 31 Dec".
+    last = (ends - timedelta(microseconds=1)).astimezone(BUCHAREST)
+    if discount['kind'] == 'winback':
+        title = f'You have {percent} off your next {rides}'
+        body = f'Welcome back. Up to {cap} off a ride, until {last.day} {last:%b}. Applied automatically.'
+    else:
+        title = f'Thanks for riding: {percent} off this month'
+        body = f'Up to {cap} off each of your next {rides}, until {last.day} {last:%b}. Applied automatically.'
+    return ('passenger', discount['rider_id'], title, body, expires.isoformat())
+
+
 def notification(event):
     kind, data = event['kind'], event['data']
+    if kind == 'rider.discount_granted':
+        return discount_notification(data['discount'])
     trip = data.get('trip') or {}
     if kind == 'trip.offered':
         offer = data['offer']

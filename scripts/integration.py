@@ -46,7 +46,8 @@ async def main():
         header='Basic '+base64.b64encode(f"{os.environ['ADMIN_USERNAME']}:{os.environ['ADMIN_PASSWORD']}".encode()).decode()
         async with Client(StreamableHttpTransport(BASE+'/mcp', headers={'Authorization':header})) as mcp:
             tools=await mcp.list_tools()
-            assert {t.name for t in tools}=={'list_zones','zone_demand','zone_flows','offer_stats','driver_supply','active_rules','zone_snapshot'}, 'MCP must expose read-only tools only'
+            assert {t.name for t in tools}=={'list_zones','zone_demand','zone_flows','offer_stats','driver_supply','active_rules','zone_snapshot',
+                                             'rider_cohorts','discount_activity','discount_budget','discount_policy','rider_snapshot'}, 'MCP must expose read-only tools only'
             result=await mcp.call_tool('list_zones',{})
             assert 'Iosefin' in str(result)
         proposal=await client.post('/api/proposals',json={'zone':'Centru','reason':'Integration test only'})

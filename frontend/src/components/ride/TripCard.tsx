@@ -32,7 +32,11 @@ export function TripCard({ role, onDone }: { role: Role; onDone?: () => void }) 
   const seconds = incoming
     ? Math.max(0, Math.ceil((Date.parse(incoming.offer.expires_at) - now) / 1000))
     : 0;
-  const price = trip.price ?? incoming?.estimated_price;
+  // The rider pays price; the driver earns the fare before any discount (the platform pays it).
+  const discount = role === 'passenger' ? Number(trip.discount_amount || 0) : 0;
+  const price =
+    (role === 'driver' ? (trip.fare_before_discount ?? trip.price) : trip.price) ??
+    incoming?.estimated_price;
   const waiting = ['REQUESTED', 'OFFERED'].includes(trip.status) && !incoming;
   const finished = isTerminal(trip);
   const bonus = role === 'driver' ? Number(trip.driver_bonus || 0) : 0;
@@ -85,6 +89,11 @@ export function TripCard({ role, onDone }: { role: Role; onDone?: () => void }) 
           </Box>
           <Chip label="Demo payment" size="small" variant="outlined" />
         </Stack>
+      )}
+      {discount > 0 && trip.fare_before_discount != null && (
+        <Typography variant="body2" sx={{ color: '#8A0050' }}>
+          Includes a {money(discount)} discount · full fare {money(trip.fare_before_discount)}
+        </Typography>
       )}
       {bonus > 0 && (
         <Typography variant="body2" color="text.secondary">

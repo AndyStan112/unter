@@ -16,7 +16,7 @@ def browser(tmp_path):
         yield client
 
 
-@pytest.mark.parametrize('path', ['/', '/reports', '/schedule', '/activity', '/proposals'])
+@pytest.mark.parametrize('path', ['/', '/reports', '/schedule', '/activity', '/proposals', '/discounts'])
 def test_dashboard_routes_can_reload(browser, path):
     response = browser.get(path)
     assert response.status_code == 200

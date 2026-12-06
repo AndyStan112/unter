@@ -2,7 +2,8 @@ import { Button } from '@mui/material';
 import AutoAwesomeRounded from '@mui/icons-material/AutoAwesomeRounded';
 import { useNavigate } from 'react-router';
 import { useDashboard } from '../../hooks/DashboardProvider';
-export function RunReportButton() {
+import type { ReportKind } from '../../types/dashboard';
+export function RunReportButton({ kind = 'zones' }: { kind?: ReportKind }) {
   const { busy, online, loading, runReport } = useDashboard();
   const navigate = useNavigate();
   return (
@@ -11,10 +12,11 @@ export function RunReportButton() {
       startIcon={<AutoAwesomeRounded />}
       disabled={busy || !online || loading}
       onClick={async () => {
-        if (await runReport()) navigate('/reports');
+        if (await runReport(kind))
+          navigate(kind === 'zones' ? '/reports' : `/reports?kind=${kind}`);
       }}
     >
-      Run report now
+      {kind === 'zones' ? 'Run report now' : 'Run rider report now'}
     </Button>
   );
 }

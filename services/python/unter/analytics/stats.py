@@ -11,6 +11,9 @@ from fastmcp.exceptions import ToolError
 BUCKETS = {'15m': timedelta(minutes=15), '1h': timedelta(hours=1), '6h': timedelta(hours=6), '1d': timedelta(days=1)}
 DEFAULT_WINDOW = timedelta(hours=24)
 MAX_WINDOW = timedelta(days=7)
+# Rider and discount tools (core's /stats/discounts): default the last week, at most 93 days.
+RIDER_DEFAULT_WINDOW = timedelta(days=7)
+RIDER_MAX_WINDOW = timedelta(days=93)
 MAX_BUCKETS = 200  # per zone; keeps a tool result small enough for the model's context
 
 TRIP_FIELDS = ('requests', 'completed', 'cancelled', 'unmatched', 'open', 'unmatched_rate', 'cancel_rate',
@@ -48,16 +51,22 @@ def parse_time(value: str, name: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def window(start: str | None = None, end: str | None = None, now: datetime | None = None) -> Window:
-    """[start, end), same rules as core: default the last 24 h, end cut at now, at most 7 days."""
+def window(start: str | None = None, end: str | None = None, now: datetime | None = None,
+           default: timedelta = DEFAULT_WINDOW, longest: timedelta = MAX_WINDOW) -> Window:
+    """[start, end), same rules as core: default the last 24 h, end cut at now, at most 7 days.
+    The rider tools pass their own default and longest window (RIDER_*)."""
     now = now or datetime.now(timezone.utc)
     stop = min(parse_time(end, 'end'), now) if end else now
-    begin = parse_time(start, 'start') if start else stop - DEFAULT_WINDOW
+    begin = parse_time(start, 'start') if start else stop - default
     if begin >= stop:
         raise InvalidArgument('start must be before end (an end in the future is cut at now)')
-    if stop - begin > MAX_WINDOW:
-        raise InvalidArgument('the window can be at most 7 days')
+    if stop - begin > longest:
+        raise InvalidArgument(f'the window can be at most {longest.days} days')
     return Window(begin, stop)
+
+
+def rider_window(start: str | None = None, end: str | None = None, now: datetime | None = None) -> Window:
+    return window(start, end, now, RIDER_DEFAULT_WINDOW, RIDER_MAX_WINDOW)
 
 
 def check_bucket(bucket: str, win: Window) -> str:

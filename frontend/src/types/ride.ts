@@ -28,7 +28,12 @@ export interface Trip {
   pickup: Point;
   dropoff: Point;
   status: TripStatus;
+  /** What the rider pays: fare_before_discount - discount_amount. Fixed when a driver accepts. */
   price: number | null;
+  /** The fare the driver earns (the platform pays any discount). */
+  fare_before_discount?: number | null;
+  discount_amount?: number;
+  discount_id?: string | null;
   surge_multiplier: number | null;
   driver_bonus?: number;
   incentive_id?: string | null;
@@ -63,9 +68,34 @@ export interface RoadRoute {
   }[];
   warning: string | null;
 }
+/** A discount of the rider's, as it applies to one fare. */
+export interface AppliedDiscount {
+  id: string;
+  kind: 'winback' | 'loyalty';
+  tier: number | null;
+  percent: number;
+  max_discount: number;
+  amount: number;
+}
+/** GET /riders/{id}/discounts: a usable discount. A ride uses only the largest one for its fare. */
+export interface RiderDiscount {
+  id: string;
+  kind: 'winback' | 'loyalty';
+  tier: number | null;
+  percent: number;
+  max_discount: number;
+  max_trips: number;
+  trips_left: number;
+  starts_at: string;
+  ends_at: string;
+}
 export interface RidePlan {
   route: RoadRoute;
+  /** What the rider would pay; with a rider, after their best discount. A preview until a driver accepts. */
   fare: number;
+  fare_before_discount: number;
+  discount_amount: number;
+  discount: AppliedDiscount | null;
   surge_multiplier: number;
   currency: 'RON';
   payment_mode: 'mock';

@@ -7,6 +7,7 @@ import {
   Button,
   Card,
   CardContent,
+  Chip,
   FormControlLabel,
   Stack,
   Switch,
@@ -21,9 +22,43 @@ import { StatusChip } from '../../components/common/StatusChip';
 import { EmptyState } from '../../components/common/EmptyState';
 import { date } from '../../services/format';
 import { api } from '../../services/api';
-import type { Schedule } from '../../types/dashboard';
-function ScheduleForm({ initial }: { initial: Schedule }) {
-  const { execute, busy, online, schedule } = useDashboard();
+import type { ReportKind, Schedule } from '../../types/dashboard';
+
+const KINDS: Record<
+  ReportKind,
+  {
+    title: string;
+    steps: string[];
+    window: { label: string; max: number; key: 'window_hours' | 'window_days' };
+  }
+> = {
+  zones: {
+    title: 'Zone report',
+    steps: [
+      'Read zone metrics through the read-only MCP server.',
+      'Use fixed rules to propose surge rates and driver bonuses.',
+      'Write the reasons and a summary.',
+      'Store the report and email the recipients. Nothing changes until you approve.',
+    ],
+    window: { label: 'Analysis window (hours)', max: 168, key: 'window_hours' },
+  },
+  riders: {
+    title: 'Rider report',
+    steps: [
+      'Read rider groups, discounts and the budget through the read-only MCP server.',
+      'Use fixed checks to raise warnings, each with its numbers.',
+      'Write a summary.',
+      'Store the report and email the recipients. Discounts change only on the Discounts page.',
+    ],
+    window: { label: 'Analysis window (days)', max: 93, key: 'window_days' },
+  },
+};
+const kindLabel = (kind: ReportKind | undefined) => KINDS[kind ?? 'zones'].title;
+
+function ScheduleForm({ kind, initial }: { kind: ReportKind; initial: Schedule }) {
+  const { execute, busy, online, schedules } = useDashboard();
+  const schedule = schedules[kind];
+  const { window } = KINDS[kind];
   const [draft, setDraft] = useState(initial),
     [recipients, setRecipients] = useState(initial.recipients.join('\n'));
   const field = (key: keyof Schedule, value: string | number | boolean) =>
@@ -36,23 +71,20 @@ function ScheduleForm({ initial }: { initial: Schedule }) {
         event.preventDefault();
         void execute(
           () =>
-            api('schedule', 'PUT', {
+            api(kind === 'zones' ? 'schedule' : `schedule?kind=${kind}`, 'PUT', {
               cron: draft.cron,
               timezone: draft.timezone,
               enabled: draft.enabled,
-              window_hours: draft.window_hours,
+              [window.key]: draft[window.key],
               recipients: recipients
                 .split(/[\n,;]+/)
                 .map((s) => s.trim())
                 .filter(Boolean),
             }),
-          'Schedule saved.',
+          `${KINDS[kind].title} schedule saved.`,
         );
       }}
     >
-      <Typography variant="h3" component="h2">
-        Report schedule
-      </Typography>
       <TextField
         label="Cron expression"
         value={draft.cron}
@@ -70,11 +102,11 @@ function ScheduleForm({ initial }: { initial: Schedule }) {
       />
       <TextField
         type="number"
-        label="Analysis window (hours)"
-        value={draft.window_hours}
-        onChange={(e) => field('window_hours', Number(e.target.value))}
+        label={window.label}
+        value={draft[window.key]}
+        onChange={(e) => field(window.key, Number(e.target.value))}
         required
-        inputProps={{ min: 1, max: 168, step: 1 }}
+        inputProps={{ min: 1, max: window.max, step: 1 }}
       />
       <TextField
         multiline
@@ -102,55 +134,59 @@ function ScheduleForm({ initial }: { initial: Schedule }) {
     </Stack>
   );
 }
+
+function KindBlock({ kind }: { kind: ReportKind }) {
+  const { schedules } = useDashboard();
+  const schedule = schedules[kind];
+  return (
+    <Card>
+      <CardContent sx={{ p: 3 }}>
+        <Stack spacing={2.5}>
+          <Typography variant="h3" component="h2">
+            {KINDS[kind].title}
+          </Typography>
+          {KINDS[kind].steps.map((step, i) => (
+            <Typography key={step} variant="body2" color="text.secondary">
+              <Box component="strong" color="primary.main" sx={{ mr: 1 }}>
+                {String(i + 1).padStart(2, '0')}
+              </Box>
+              {step}
+            </Typography>
+          ))}
+          <Box>
+            <RunReportButton kind={kind} />
+          </Box>
+          {schedule ? (
+            <ScheduleForm kind={kind} initial={schedule} />
+          ) : (
+            <EmptyState>Loading schedule…</EmptyState>
+          )}
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function SchedulePage() {
-  const { schedule, runs } = useDashboard();
+  const { schedules, runs } = useDashboard();
   return (
     <>
       <PageHeading
         eyebrow="Automation, at your pace"
         title="Reports on your schedule."
-        description="Choose when the agent analyses trip data, which period it covers, and who gets the email."
+        description="For each report, choose when the agent analyses the data, which period it covers, and who gets the email."
       />
       <Box
-        sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' }, gap: 3, mb: 4 }}
+        sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' }, gap: 3, mb: 2 }}
       >
-        <Card>
-          <CardContent sx={{ p: 3 }}>
-            {schedule ? (
-              <ScheduleForm initial={schedule} />
-            ) : (
-              <EmptyState>Loading schedule…</EmptyState>
-            )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent sx={{ p: 3 }}>
-            <Stack spacing={3} alignItems="flex-start">
-              <Typography variant="h3" component="h2">
-                A report, in four steps.
-              </Typography>
-              {[
-                'Read zone metrics through the read-only MCP server.',
-                'Use fixed rules to propose surge rates and driver bonuses.',
-                'Write the reasons and a summary.',
-                'Store the report and email the recipients.',
-              ].map((step, i) => (
-                <Typography key={step} variant="body2" color="text.secondary">
-                  <Box component="strong" color="primary.main" sx={{ mr: 1 }}>
-                    {String(i + 1).padStart(2, '0')}
-                  </Box>
-                  {step}
-                </Typography>
-              ))}
-              <RunReportButton />
-              <Typography variant="caption" color="text.secondary">
-                {schedule?.max_daily_runs ?? '—'} runs per UTC day, one at a time. 30 seconds
-                between runs. Nothing changes until you approve.
-              </Typography>
-            </Stack>
-          </CardContent>
-        </Card>
+        <KindBlock kind="zones" />
+        <KindBlock kind="riders" />
       </Box>
+      <Typography variant="caption" color="text.secondary" component="p" sx={{ mb: 4 }}>
+        Both reports share {schedules.zones?.max_daily_runs ?? '—'} runs per UTC day, one run at a
+        time, and 30 seconds between runs. A scheduled run that finds another one in progress waits
+        for it.
+      </Typography>
       <Typography variant="h3" component="h2" sx={{ mb: 2 }}>
         Execution history
       </Typography>
@@ -160,6 +196,7 @@ export default function SchedulePage() {
           <AccordionSummary expandIcon={<ExpandMoreRounded />}>
             <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap" useFlexGap>
               <StatusChip label={run.status} />
+              <Chip size="small" variant="outlined" label={kindLabel(run.kind)} />
               <Typography variant="body2">
                 {run.source === 'schedule' ? 'Scheduled' : 'Manual'} · {date(run.started_at)}
               </Typography>
@@ -170,7 +207,7 @@ export default function SchedulePage() {
               {run.model} · {run.mode} · MCP: {run.tool_calls?.join(', ') || '—'}
             </Typography>
             {(run.result || run.error) && (
-              <Box component="pre" sx={{ fontSize: 12 }}>
+              <Box component="pre" sx={{ fontSize: 12, whiteSpace: 'pre-wrap' }}>
                 {run.result || run.error}
               </Box>
             )}

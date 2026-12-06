@@ -54,7 +54,9 @@ is closed. It requires HTTPS (or localhost), browser permission, and installatio
 The activity database persists the VAPID identity, subscriptions and deduplicated retry queue;
 no third-party API key is needed. Keep that database backed up: replacing the identity requires
 resubscribing devices. Invalid subscriptions are removed, expired offers are not displayed, and
-notification payloads contain no credentials or detailed trip data. Delivery remains best-effort;
+notification payloads contain no credentials or detailed trip data. A passenger is also notified when
+core grants them a discount (it expires after 24 hours, or when the discount ends if that is sooner);
+the ride app shows active discounts and the discounted fare estimate. Delivery remains best-effort;
 phone/browser policies can delay notifications.
 
 Live GPS requires the app to remain active. Drivers can request screen wake lock; phones may still
@@ -137,11 +139,24 @@ Edit Java sources and run `docker compose up -d --build core` to rebuild that se
   report (the browser only names the proposal). That creates the surge rule or driver
   incentive. **Reject** only records the decision. Each proposal can be decided once;
   expired ones can't be approved.
+- **Rider report** (**Run rider report now** under Schedule & runs; **Reports → Riders**): it reads
+  the `rider_snapshot` MCP tool for `window_days` (default 7), runs fixed checks that raise warnings
+  (budget pace, budget blocking, loose tier thresholds, unused win-back discounts, binding caps,
+  reservation slack, policy off), and the model only writes the summary. It proposes nothing: core
+  applies rider discounts on its own (see [docs/rider-discount-plan.md](docs/rider-discount-plan.md)).
+  It has its own schedule (disabled by default, Mondays 08:00) and recipients, and its own email
+  layout. The API is `POST /api/run?kind=riders`, `GET`/`PUT /api/schedule?kind=riders` and
+  `GET /api/reports?kind=riders`; without `kind`, these endpoints mean the zone report.
+- **Discounts** shows this month's discount budget (budget, reserved, spent, remaining, projected)
+  and the discount policy. Saving asks for confirmation with the old and new values, then creates a
+  new policy version in core (`PUT /api/discount-policy`). Grants already made keep their terms.
 - Edit the five-field cron expression, IANA timezone and enabled switch, then save.
   Schedules are stored in the agent's database and start disabled. The Python
   scheduler runs alongside Agno; it polls every five seconds and skips missed slots.
-  A database lock serializes manual and scheduled executions. Changes apply to
-  future slots; disabling does not cancel a run already started.
+  A database lock serializes manual and scheduled executions, of both kinds, and both
+  share the daily run limit and the 30-second gap. A slot that finds another run in progress
+  waits and runs right after it. Changes apply to future slots; disabling does not cancel a
+  run already started.
 - Run history shows trigger source, model, fake/live mode, status, actual tool calls,
   response and safe error category. Inference failures are not retried automatically.
 - **Proposals** shows what is in core, including proposals approved from reports. A test
@@ -160,7 +175,7 @@ exposed. Limits bound usage; they are not a provider-side dollar budget.
 | --- | --- | --- |
 | core | Java 21 / Spring Boot | core database, seeded rows, proposals, outbox |
 | worker | Python / aio-pika / FastAPI | activity database built from RabbitMQ events |
-| mcp | Python / FastMCP | read-only zone analytics tools calling core with the READER login |
+| mcp | Python / FastMCP | read-only zone and rider analytics tools calling core with the READER login |
 | agent | Python / Agno / FastAPI / croniter | agent database, cron schedule, run history, reports, report outbox |
 | mailer | Python / aio-pika / smtplib | emails each `report.ready` (queue `unter.reports`); records delivery state in the agent database |
 | gateway | Python / FastAPI + React / Material UI dashboard and ride PWA | one browser entry point and auth |
@@ -186,6 +201,8 @@ uv run --project services/python python scripts/integration.py
 make migrations-check   # fresh, legacy and incremental Alembic upgrades
 make readonly-check     # the MCP server's READER login can't write to core
 make stats-check        # /stats endpoints and MCP tools count a known scenario
+make discount-check     # rider discounts: job, budget, pricing, stats, MCP tools and grant pushes
+make rider-report-check # the agent's rider report, per-kind schedules (fake mode)
 uv run --project services/python python scripts/scan-secrets.py
 ```
 
@@ -206,12 +223,16 @@ For deterministic map providers during integration checks:
 COMPOSE_FILE=compose.yaml:compose.test.yaml AGENT_MODE=fake docker compose up -d --build
 COMPOSE_FILE=compose.yaml:compose.test.yaml make ride-check
 BROWSER=chromium-browser uv run --project services/python python scripts/ride-browser-check.py
+BROWSER=chromium-browser uv run --project services/python python scripts/dashboard-browser-check.py
 ```
 
 These checks create profiles, trips, reports and rules. Use an isolated stack with scheduling
 disabled and other drivers offline. `compose.test.yaml` is test-only and is never deployed.
-The browser check exercises address selection, estimated fare, road guidance, the full ride lifecycle,
-mock earnings/history, mobile layout, reload recovery and service-worker cache isolation.
+The dashboard browser check opens the rider pages (overview, rider reports, both schedules) and saves
+a discount policy through its confirmation, then restores the values it changed. The ride browser check exercises address selection, estimated fare, road guidance, the full ride lifecycle,
+mock earnings/history, mobile layout, reload recovery and service-worker cache isolation. It also gives
+its passenger a discount (written straight into core) and checks the banner, the discounted estimate and
+price, and that the driver earns the full fare.
 
 ## Concurrent market simulation
 

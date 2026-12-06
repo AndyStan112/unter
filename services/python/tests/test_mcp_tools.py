@@ -51,6 +51,34 @@ FLOWS[7] = {'origin': 'Iosefin', 'destination': 'Fabric', 'trips': 5, 'completed
 FLOWS[0] = {'origin': 'Centru', 'destination': 'Centru', 'trips': 2, 'completed': 2}
 
 
+RIDERS = {'as_of': '2026-11-04T12:00:00Z', 'policy_id': 3,
+          'thresholds': {'at_risk_days': 21, 'inactive_days': 30, 'max_days': 90, 'min_trips': 3,
+                         'tier1_spend_ron': 150.0, 'tier2_spend_ron': 300.0},
+          'riders': {'total': 10, 'new_30d': 2, 'never_rode': 2, 'active': 4, 'at_risk': 1,
+                     'lapsed_winback_eligible': 1, 'lapsed_too_few_trips': 1, 'gone': 1},
+          'last_month': {'month': '2026-10-01', 'rode': 6, 'below_tier1': 3, 'near_tier1': 1, 'tier1': 2,
+                         'near_tier2': 0, 'tier2': 1, 'total_spend': 1200.0, 'median_spend': 140.0},
+          'this_month': {'month': '2026-11-01', 'rode': 4, 'below_tier1': 4, 'near_tier1': 0, 'tier1': 0,
+                         'near_tier2': 0, 'tier2': 0, 'total_spend': 180.0, 'median_spend': 40.0},
+          'tier_retention': {'last_month_tiered': 3, 'riding_this_month': 2, 'requalified_so_far': 0}}
+POLICY = {'id': 3, 'enabled': True, 'monthly_budget_ron': 5000.0, 'winback_percent': 15.0, 'winback_max_ron': 10.0,
+          'tier1_percent': 5.0, 'tier1_max_ron': 3.0, 'tier2_percent': 10.0, 'tier2_max_ron': 10.0}
+BUDGET = {'this_month': {'month': '2026-11-01', 'budget': 5000.0, 'reserved': 620.0, 'spent': 41.5,
+                         'remaining': 4380.0, 'projected_spend': 320.0},
+          'last_month': {'month': '2026-10-01', 'budget': 5000.0, 'reserved': 90.0, 'spent': 90.0,
+                         'remaining': 4910.0, 'projected_spend': None}}
+
+
+def discounts(params):
+    return {'from': params['from'], 'to': params['to'], 'policy': {'id': 3, 'changed_in_window': False},
+            'granted': {'winback': 2, 'loyalty_tier1': 3, 'loyalty_tier2': 1}, 'latest_run': None,
+            'max_blocked_by_budget': {'winback': 0, 'loyalty': 0},
+            'trips': {'winback': {'discounted_trips': 1}, 'loyalty': {'discounted_trips': 4}},
+            'winback_outcome': {'ended': 1, 'used': 1, 'used_fully': 0, 'unused': 0, 'followed_up': 0,
+                                'rode_again_30d': 0},
+            'budget': BUDGET}
+
+
 @pytest.fixture
 def core(monkeypatch):
     """A fake core: records every read and answers from the fixtures above."""
@@ -64,7 +92,12 @@ def core(monkeypatch):
             return {'from': params['from'], 'to': params['to'], 'bucket': params['bucket'], 'rows': rows}
         if path == '/stats/flows':
             return {'from': params['from'], 'to': params['to'], 'flows': FLOWS}
-        return {'/zones': ZONES, '/stats/supply': SUPPLY, '/surge': SURGE, '/incentives': []}[path]
+        if path == '/stats/discounts':
+            if datetime.fromisoformat(params['to']) - datetime.fromisoformat(params['from']) > stats.RIDER_MAX_WINDOW:
+                raise AssertionError('the tool should have refused this window before calling core')
+            return discounts(params)
+        return {'/zones': ZONES, '/stats/supply': SUPPLY, '/surge': SURGE, '/incentives': [],
+                '/stats/riders': RIDERS, '/discount-policy': POLICY}[path]
     monkeypatch.setattr(mcp_server, 'core_read', fake_read)
     return calls
 
@@ -182,3 +215,39 @@ def test_cancelled_and_open_requests_are_not_a_drain():
     rows = [bucket('Iosefin', 9, requests=25, cancelled=12, open=13, cancel_rate=0.48)]
     summary = stats.zone_summary('Iosefin', rows, None, None, None, hours=24)
     assert summary['net_flow'] == 0 and stats.demand_rows(rows)[0]['net_flow'] == 0
+
+
+def test_rider_window_defaults_to_a_week_and_allows_93_days():
+    win = stats.rider_window(now=NOW)
+    assert (win.start, win.end) == (NOW - timedelta(days=7), NOW)
+    assert stats.rider_window((NOW - timedelta(days=93)).isoformat(), now=NOW).hours == 93 * 24
+    with pytest.raises(stats.InvalidArgument, match='93 days'):
+        stats.rider_window((NOW - timedelta(days=94)).isoformat(), now=NOW)
+    with pytest.raises(stats.InvalidArgument, match='7 days'):  # zone tools keep their limit
+        stats.window((NOW - timedelta(days=8)).isoformat(), now=NOW)
+
+
+def test_rider_snapshot_combines_riders_discounts_budget_and_policy(core):
+    result = call('rider_snapshot')
+    assert result['riders'] == RIDERS and result['policy'] == POLICY and result['budget'] == BUDGET
+    assert 'budget' not in result['discounts'] and result['discounts']['granted']['loyalty_tier1'] == 3
+    assert result['window']['days'] == 7.0
+    assert [path for path, _ in core] == ['/stats/riders', '/stats/discounts', '/discount-policy']
+    (_, params), = [c for c in core if c[0] == '/stats/discounts']
+    assert datetime.fromisoformat(params['to']) - datetime.fromisoformat(params['from']) == timedelta(days=7)
+
+
+def test_discount_activity_budget_cohorts_and_policy(core):
+    start = (datetime.now(timezone.utc) - timedelta(days=30)).replace(microsecond=0)
+    activity = call('discount_activity', start=start.isoformat())
+    assert 'budget' not in activity and activity['winback_outcome']['used'] == 1
+    assert datetime.fromisoformat(core[-1][1]['from']) == start
+    assert call('discount_budget') == BUDGET
+    assert call('rider_cohorts') == RIDERS and call('discount_policy') == POLICY
+
+
+@pytest.mark.parametrize('tool', ['rider_snapshot', 'discount_activity'])
+def test_rider_tools_refuse_windows_over_93_days_before_calling_core(core, tool):
+    with pytest.raises(ToolError, match='93 days'):
+        call(tool, start='2026-01-01T00:00:00Z')
+    assert not any(path == '/stats/discounts' for path, _ in core)
