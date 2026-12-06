@@ -14,6 +14,14 @@ from .clerk_auth import ORIGINS, core, profiles, require
 STRIPE = 'https://api.stripe.com/v1/checkout/sessions'
 
 
+def stripe_key():
+    key = os.getenv('STRIPE_SECRET_KEY', '')
+    if os.getenv('STRIPE_TEST_ONLY') == 'true' and not key.startswith(('sk_test_', 'rk_test_')):
+        raise HTTPException(503, 'Stripe Checkout requires a sandbox API key')
+    return key
+
+
+
 def origin():
     value = os.getenv('UNTER_PUBLIC_ORIGIN', '').rstrip('/')
     if value not in ORIGINS:
@@ -31,7 +39,7 @@ async def record(client, trip_id, session, state):
 
 
 async def start_checkout(trip_id, request: Request):
-    key = os.getenv('STRIPE_SECRET_KEY')
+    key = stripe_key()
     if not key or not os.getenv('STRIPE_WEBHOOK_SECRET'):
         raise HTTPException(503, 'Stripe Checkout and its webhook must be configured')
     return_origin = origin()
@@ -102,6 +110,8 @@ async def webhook(request: Request):
         if len(chunks) > 256000:
             raise HTTPException(413, 'Stripe event too large')
     event = verified_event(bytes(chunks), request.headers.get('stripe-signature', ''), secret)
+    if os.getenv('STRIPE_TEST_ONLY') == 'true' and event.get('livemode') is not False:
+        raise HTTPException(400, 'Expected a Stripe sandbox event')
     state = {'checkout.session.completed': 'paid', 'checkout.session.async_payment_succeeded': 'paid',
              'checkout.session.expired': 'expired'}.get(event['type'])
     if state:

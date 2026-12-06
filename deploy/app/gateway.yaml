@@ -78,6 +78,8 @@ spec:
           value: https://unter.windogs.win
         - name: UNTER_PUBLIC_ORIGIN
           value: https://unter.windogs.win
+        - name: STRIPE_TEST_ONLY
+          value: 'true'
         - name: CLERK_PUBLISHABLE_KEY
           valueFrom:
             secretKeyRef:

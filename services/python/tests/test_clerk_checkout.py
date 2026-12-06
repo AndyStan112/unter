@@ -134,3 +134,12 @@ async def test_checkout_uses_locked_fare_and_reuses_attempt(monkeypatch):
     assert first['headers']['Idempotency-Key'] == RIDER
     assert first['data']['line_items[0][price_data][unit_amount]'] == 5025
     assert writer.await_count == 2
+
+
+def test_sandbox_only_mode_rejects_live_keys(monkeypatch):
+    monkeypatch.setenv('STRIPE_TEST_ONLY', 'true')
+    monkeypatch.setenv('STRIPE_SECRET_KEY', 'sk_live_fake')
+    with pytest.raises(HTTPException, match='sandbox API key'):
+        checkout.stripe_key()
+    monkeypatch.setenv('STRIPE_SECRET_KEY', 'sk_test_fake')
+    assert checkout.stripe_key() == 'sk_test_fake'

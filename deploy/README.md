@@ -49,10 +49,11 @@ operator and approved driver accounts in that instance and use their Clerk
 user IDs for `CLERK_ADMIN_IDS` and `CLERK_DRIVER_IDS`. Separate multiple IDs
 with spaces. Passenger accounts can sign up directly.
 
-In Stripe Workbench, create an HTTPS snapshot webhook for
+In the Stripe sandbox, open Workbench and create an HTTPS snapshot webhook for
 `https://unter.windogs.win/api/stripe/webhook` with
 `checkout.session.completed` and `checkout.session.expired`. Use the API
-key and webhook signing secret from the same Stripe environment.
+test API key and webhook signing secret from that sandbox. The public gateway
+rejects live keys and live webhook events.
 
 From a trusted machine with Kubernetes access, put the Clerk publishable key,
 the two role lists, the Stripe API key, and the signing secret in a private

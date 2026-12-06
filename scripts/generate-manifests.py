@@ -38,7 +38,8 @@ services={
  # The mailer records delivery state in the agent database (report_deliveries), with the agent's login.
  'mailer':{'module':'mailer','env':database('agent')+[sec('RABBITMQ_PASSWORD')]+smtp,'memory':'256Mi','cpu_limit':'250m'},
  'gateway':{'module':'gateway','env':auth+reader+[sec('ADMIN_USERNAME'),sec('ADMIN_PASSWORD'),env('GEOCODING_URL','https://photon.komoot.io'),
-     env('CLERK_ALLOWED_ORIGINS','https://unter.windogs.win'),env('UNTER_PUBLIC_ORIGIN','https://unter.windogs.win')]
+     env('CLERK_ALLOWED_ORIGINS','https://unter.windogs.win'),env('UNTER_PUBLIC_ORIGIN','https://unter.windogs.win'),
+     env('STRIPE_TEST_ONLY','true')]
      +integrations,'memory':'256Mi'},
 }
 for name, spec in services.items():
