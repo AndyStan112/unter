@@ -65,8 +65,8 @@ Create or update only the integration Secret:
 kubectl -n unter create secret generic unter-integrations \
   --from-env-file=/path/to/private/unter-integrations.env --dry-run=client -o yaml \
   | kubectl -n unter apply --server-side --field-manager=unter-integrations -f -
-kubectl -n unter rollout restart deployment/gateway
-kubectl -n unter rollout status deployment/gateway
+kubectl -n unter delete pod -l app=gateway
+kubectl -n unter wait --for=condition=Ready pod -l app=gateway --timeout=180s
 ```
 
 The gateway sets the Clerk origin and Checkout return origin to
@@ -77,8 +77,13 @@ and [Stripe webhooks](https://docs.stripe.com/webhooks).
 
 `uv run --project services/python python scripts/sync-secrets.py` copies credentials
 from the local `.env` into the existing Unter Secret. It does not generate replacement
-values. Restart the affected deployments after changes; environment settings load
-when a pod starts. Routine CI/Flux releases preserve the existing Secret.
+values. Environment settings load when a pod starts, so after a change delete the
+affected pods (`kubectl -n unter delete pod -l app=<name>`) and let their deployments
+recreate them. Routine CI/Flux releases preserve the existing Secret.
+
+Don't use `kubectl rollout restart`. It changes the pod template, which Flux reverts
+about a minute later, so the pods restart twice. The deployments use the `Recreate`
+strategy, so each restart briefly returns 502 on the public site.
 
 Database and RabbitMQ passwords are initialized on the first persistent-volume
 startup. Changing them in `.env` later also requires rotating the corresponding
