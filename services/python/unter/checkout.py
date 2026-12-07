@@ -44,7 +44,7 @@ async def start_checkout(trip_id, request: Request):
         raise HTTPException(503, 'Stripe Checkout and its webhook must be configured')
     return_origin = origin()
     async with httpx.AsyncClient(timeout=12) as client:
-        accounts = await profiles(client, request.state.subject)
+        accounts = await profiles(client, request.state)
         trip = await core(client, 'GET', '/trips/' + trip_id)
         require(accounts.get('passenger', {}).get('id') == trip['rider_id'])
         if trip['status'] != 'COMPLETED' or trip['paid']:

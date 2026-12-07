@@ -24,6 +24,7 @@ import ScheduleRounded from '@mui/icons-material/ScheduleRounded';
 import BoltRounded from '@mui/icons-material/BoltRounded';
 import FactCheckRounded from '@mui/icons-material/FactCheckRounded';
 import LocalOfferRounded from '@mui/icons-material/LocalOfferRounded';
+import HowToRegRounded from '@mui/icons-material/HowToRegRounded';
 import MenuRounded from '@mui/icons-material/MenuRounded';
 import RefreshRounded from '@mui/icons-material/RefreshRounded';
 import ArrowOutwardRounded from '@mui/icons-material/ArrowOutwardRounded';
@@ -36,6 +37,7 @@ const navigation = [
   { path: '/activity', title: 'Event activity', icon: BoltRounded },
   { path: '/proposals', title: 'Proposals', icon: FactCheckRounded },
   { path: '/discounts', title: 'Discounts', icon: LocalOfferRounded },
+  { path: '/access', title: 'Access requests', icon: HowToRegRounded },
 ];
 function Content() {
   const [open, setOpen] = useState(false);

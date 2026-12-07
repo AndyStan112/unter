@@ -6,6 +6,7 @@ import type { RideSession } from '../types/ride';
 
 interface Account {
   id: string;
+  email: string;
   roles: ('passenger' | 'driver' | 'admin')[];
   profiles: RideSession['profiles'];
 }

@@ -10,7 +10,7 @@ from fastapi.responses import Response, JSONResponse
 from .auth import BasicAuth, basic_header
 from .frontend import FrontendFiles
 from .places import router as places_router
-from .clerk_auth import ClerkAuth, PUBLISHABLE_KEY, core, profiles, require, ride_access, roles
+from .clerk_auth import ClerkAuth, PUBLISHABLE_KEY, account, body_object, core, profiles, require, ride_access, roles
 from .checkout import start_checkout, webhook
 
 async def reconcile_approvals():
@@ -46,10 +46,26 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 def health():
     return {'status': 'ok'}
 
+class SignInRequired:
+    """Fail closed: where Clerk is required but not configured, the API serves nobody."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        return await JSONResponse({'detail': 'Sign-in is not configured'}, 503,
+                                  headers={'Cache-Control': 'no-store'})(scope, receive, send)
+
+
 api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 if PUBLISHABLE_KEY:
     api.add_middleware(ClerkAuth)
+elif os.getenv('CLERK_REQUIRED') == 'true':
+    # The public deployment: no basic-auth fallback if the Clerk key goes missing.
+    api.add_middleware(SignInRequired)
 else:
+    # Local development and CI without Clerk: the admin login only.
     api.add_middleware(BasicAuth, kind='ADMIN', csrf=True)
 
 
@@ -73,7 +89,7 @@ async def me(request: Request):
     subject = request.state.subject
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            return {'id': subject, 'roles': roles(subject), 'profiles': await profiles(client, subject)}
+            return {'id': subject, 'email': request.state.email, **await account(client, request.state)}
     except httpx.HTTPError:
         raise HTTPException(503, 'Ride service temporarily unavailable') from None
 
@@ -96,7 +112,7 @@ async def assigned_driver(trip_id: str, request: Request):
         async with httpx.AsyncClient(timeout=10) as client:
             trip = await core(client, 'GET', '/trips/' + trip_id)
             if PUBLISHABLE_KEY:
-                entries = await profiles(client, request.state.subject)
+                entries = await profiles(client, request.state)
                 require(entries.get('passenger', {}).get('id') == trip['rider_id'])
             if not trip['driver_id'] or trip['status'] not in ('ASSIGNED', 'PICKED_UP'):
                 raise HTTPException(404)
@@ -104,6 +120,86 @@ async def assigned_driver(trip_id: str, request: Request):
             return {key: value for key, value in driver.items() if key != 'current_trip_id'}
     except httpx.HTTPError:
         raise HTTPException(503, 'Ride service temporarily unavailable') from None
+
+
+
+ROLE_STATUSES = ('pending', 'approved', 'rejected', 'revoked')
+
+
+def clerk_only():
+    """Role requests exist only with Clerk sign-in."""
+    if not PUBLISHABLE_KEY:
+        raise HTTPException(404)
+
+
+async def role_service(call):
+    """Core errors pass through with their message; 5xx details stay inside."""
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await call(client)
+    except httpx.HTTPError:
+        raise HTTPException(503, 'Ride service temporarily unavailable') from None
+    if response.status_code >= 500:
+        raise HTTPException(502, 'Ride service rejected the request')
+    return Response(response.content, status_code=response.status_code, media_type='application/json')
+
+
+def core_call(method: str, path: str, **kwargs):
+    url = os.getenv('CORE_URL', 'http://core:8080') + path
+    return lambda client: client.request(method, url, headers={'Authorization': basic_header()}, **kwargs)
+
+
+@api.get('/role-requests/mine')
+async def my_role_requests(request: Request):
+    clerk_only()
+    return await role_service(core_call('GET', '/internal/role-requests',
+                                        params={'subject': request.state.subject}))
+
+
+@api.post('/role-requests')
+async def request_role(request: Request):
+    """Ask for driver or admin access. Subject and email come from the verified session only."""
+    clerk_only()
+    if not request.state.email:
+        raise HTTPException(409, 'Your session has no email address. Ask an administrator to check the Clerk setup.')
+    body = body_object(await request.body())
+    role, note = body.get('role'), body.get('note') or ''
+    if role not in ('driver', 'admin') or not isinstance(note, str) or len(note) > 500:
+        raise HTTPException(422, 'Choose driver or admin; the note can be up to 500 characters')
+    return await role_service(core_call('POST', '/internal/role-requests', json={
+        'subject': request.state.subject, 'email': request.state.email, 'role': role, 'note': note}))
+
+
+async def require_admin(request: Request):
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            require('admin' in await roles(client, request.state))
+    except httpx.HTTPError:
+        raise HTTPException(503, 'Ride service temporarily unavailable') from None
+
+
+@api.get('/role-requests')
+async def role_requests(request: Request, status: str | None = None):
+    clerk_only()
+    await require_admin(request)
+    if status is not None and status not in ROLE_STATUSES:
+        raise HTTPException(422, 'Unknown status')
+    return await role_service(core_call('GET', '/internal/role-requests', params={'status': status} if status else {}))
+
+
+@api.post('/role-requests/{request_id}/decision')
+async def decide_role(request_id: str, request: Request):
+    """Approve or reject a pending request, or revoke an approved one. Recorded with the admin's email."""
+    clerk_only()
+    await require_admin(request)
+    if not UUID_TEXT.fullmatch(request_id):
+        raise HTTPException(404)
+    decision = body_object(await request.body()).get('decision')
+    if decision not in ('approved', 'rejected', 'revoked'):
+        raise HTTPException(422, 'Send decision: approved, rejected or revoked')
+    by = request.state.email or request.state.subject
+    return await role_service(core_call('POST', f'/internal/role-requests/{request_id}/decision',
+                                        json={'decision': decision, 'decided_by': by}))
 
 api.include_router(places_router)
 
@@ -148,7 +244,11 @@ async def decide(report_id: str, request: Request):
     the gateway's login, which is what creates the surge rule or incentive. The agent never does.
     """
     if PUBLISHABLE_KEY:
-        require("admin" in roles(request.state.subject))
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                require('admin' in await roles(client, request.state))
+        except httpx.HTTPError:
+            return JSONResponse({'detail': 'Service temporarily unavailable'}, 503)
     if not UUID_TEXT.fullmatch(report_id):
         return JSONResponse({'detail': 'Not found'}, 404)
     raw = await request.body()

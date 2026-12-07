@@ -36,6 +36,8 @@ import { RideChrome, type RidePanel } from '../components/ride/RideChrome';
 import { EarningsCard, money } from '../components/ride/EarningsCard';
 import { TripHistory } from '../components/ride/TripHistory';
 import { NotificationSettings } from '../components/ride/NotificationSettings';
+import { RoleRequestCard } from '../components/access/RoleRequestCard';
+import AdminPanelSettingsRounded from '@mui/icons-material/AdminPanelSettingsRounded';
 const rideTheme = createTheme(theme, {
   palette: {
     primary: { main: '#182529', contrastText: '#fff' },
@@ -54,6 +56,7 @@ function Content() {
   const { session, online, message, busy, loading, history, zones, earnings, clearMessage } =
     useRide();
   const { available, install } = useInstall();
+  const account = useAccount();
   const location = useLocation(),
     navigate = useNavigate();
   const [panel, setPanel] = useState<RidePanel>(null),
@@ -233,6 +236,22 @@ function Content() {
             </ListItemIcon>
             <ListItemText primary="Notifications" />
           </ListItemButton>
+          {account && (
+            <ListItemButton onClick={() => setPanel('access')}>
+              <ListItemIcon>
+                <AdminPanelSettingsRounded />
+              </ListItemIcon>
+              <ListItemText primary="Driver & admin access" />
+            </ListItemButton>
+          )}
+          {account?.roles.includes('admin') && (
+            <ListItemButton component="a" href="/">
+              <ListItemIcon>
+                <AdminPanelSettingsRounded />
+              </ListItemIcon>
+              <ListItemText primary="Dashboard" />
+            </ListItemButton>
+          )}
           {available && (
             <ListItemButton
               onClick={() => {
@@ -281,13 +300,16 @@ function Content() {
                 ? 'Earnings'
                 : panel === 'settings'
                   ? 'Notifications'
-                  : 'Your rides'}
+                  : panel === 'access'
+                    ? 'Driver & admin access'
+                    : 'Your rides'}
             </Typography>
             <IconButton aria-label="Close panel" onClick={close}>
               <CloseRounded />
             </IconButton>
           </Stack>
           {panel === 'earnings' && <EarningsCard earnings={earnings} />}
+          {panel === 'access' && <RoleRequestCard roles={['driver', 'admin']} />}
           {panel === 'history' && (
             <TripHistory trips={history[role] || []} zones={zones} role={role} />
           )}
@@ -312,6 +334,7 @@ export default function RideLayout() {
         <Alert severity="info">
           An administrator must approve your account before you can drive.
         </Alert>
+        <RoleRequestCard roles={['driver']} />
         <Button onClick={() => navigate('/ride/passenger')}>Passenger app</Button>
         <AccountButton />
       </Stack>

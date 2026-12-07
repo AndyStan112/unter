@@ -24,13 +24,13 @@ if PUBLISHABLE_KEY:
     KEYS = jwt.PyJWKClient(ISSUER + '/.well-known/jwks.json', timeout=5)
 
 
-def verify(token: str) -> str:
+def verify(token: str) -> dict:
     claims = jwt.decode(token, KEYS.get_signing_key_from_jwt(token).key, algorithms=['RS256'],
                         issuer=ISSUER, options={'require': ['exp', 'iat', 'nbf', 'iss', 'sub', 'sid', 'azp'],
                                                 'verify_aud': False}, leeway=5)
     if claims['azp'] not in ORIGINS or claims.get('sts', 'active') != 'active':
         raise jwt.InvalidTokenError('Invalid session')
-    return claims['sub']
+    return claims
 
 
 class ClerkAuth:
@@ -45,12 +45,14 @@ class ClerkAuth:
         try:
             if not headers.get('authorization', '').startswith('Bearer ') or len(token) > 8192:
                 raise jwt.InvalidTokenError()
-            subject = await run_in_threadpool(verify, token)
+            claims = await run_in_threadpool(verify, token)
         except jwt.PyJWKClientConnectionError:
             return await JSONResponse({'detail': 'Clerk temporarily unavailable'}, 503)(scope, receive, send)
         except jwt.PyJWTError:
             return await JSONResponse({'detail': 'Authentication required'}, 401)(scope, receive, send)
-        scope.setdefault('state', {})['subject'] = subject
+        email = claims.get('email')
+        scope.setdefault('state', {}).update(
+            subject=claims['sub'], email=email.strip().lower() if isinstance(email, str) else '')
 
         async def secured_send(message):
             if message['type'] == 'http.response.start':
@@ -60,11 +62,15 @@ class ClerkAuth:
         await self.app(scope, receive, secured_send)
 
 
-def roles(subject: str) -> list[str]:
-    return ['passenger', *(
-        role for role, setting in [('driver', 'CLERK_DRIVER_IDS'), ('admin', 'CLERK_ADMIN_IDS')]
-        if subject in os.getenv(setting, '').split()
-    )]
+def listed_roles(email: str) -> set[str]:
+    """Roles granted by configuration: the bootstrap admins and drivers, by verified email.
+
+    Clerk puts no email in session tokens by default: the instance's session token must
+    add `"email": "{{user.primary_email_address}}"`. Clerk only lets a verified address
+    be primary. Without the claim, only approved role requests grant roles.
+    """
+    return {role for role, setting in [('driver', 'CLERK_DRIVER_EMAILS'), ('admin', 'CLERK_ADMIN_EMAILS')]
+            if email and email in os.getenv(setting, '').lower().split()}
 
 
 def core_url() -> str:
@@ -80,9 +86,24 @@ async def core(client: httpx.AsyncClient, method: str, path: str, **kwargs):
     return response.json()
 
 
-async def profiles(client: httpx.AsyncClient, subject: str) -> dict:
-    entries = await core(client, 'GET', '/internal/accounts', headers={'X-Unter-Clerk-Subject': subject})
-    return {role: entry for role, entry in entries.items() if role in roles(subject)}
+async def account(client: httpx.AsyncClient, state) -> dict:
+    """The signed-in account's roles and ride profiles, looked up once per request."""
+    cached = getattr(state, 'account', None)
+    if cached is None:
+        found = await core(client, 'GET', '/internal/accounts', headers={'X-Unter-Clerk-Subject': state.subject})
+        granted = listed_roles(getattr(state, 'email', '')) | set(found['roles'])
+        allowed = ['passenger', *(role for role in ('driver', 'admin') if role in granted)]
+        cached = state.account = {'roles': allowed, 'profiles': {
+            role: entry for role, entry in found['profiles'].items() if role in allowed}}
+    return cached
+
+
+async def roles(client: httpx.AsyncClient, state) -> list[str]:
+    return (await account(client, state))['roles']
+
+
+async def profiles(client: httpx.AsyncClient, state) -> dict:
+    return (await account(client, state))['profiles']
 
 
 def require(condition):
@@ -105,7 +126,7 @@ async def ride_access(client, request, segments, payload, uuid_pattern):
     resource, *tail = segments
     method = request.method
     subject = request.state.subject
-    allowed = roles(subject)
+    allowed = await roles(client, request.state)
     query = request.url.query
     headers = {}
 
@@ -117,7 +138,7 @@ async def ride_access(client, request, segments, payload, uuid_pattern):
     if 'admin' in allowed:
         return query, payload, headers
 
-    entries = await profiles(client, subject)
+    entries = await profiles(client, request.state)
     rider = entries.get('passenger', {}).get('id')
     driver = entries.get('driver', {}).get('id')
     path_id = tail[0] if tail else None

@@ -36,6 +36,7 @@ export const router = createBrowserRouter([
           { path: 'activity', lazy: page(() => import('../pages/dashboard/ActivityPage')) },
           { path: 'proposals', lazy: page(() => import('../pages/dashboard/ProposalsPage')) },
           { path: 'discounts', lazy: page(() => import('../pages/dashboard/DiscountsPage')) },
+          { path: 'access', lazy: page(() => import('../pages/dashboard/AccessPage')) },
           { path: '*', element: <Navigate to="/" replace /> },
         ],
       },

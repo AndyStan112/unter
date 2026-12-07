@@ -265,10 +265,14 @@ signatures against Clerk's JWKS and accepts only origins in
 the browser at runtime.
 
 1. Open `http://localhost:5180/ride/passenger` and sign up with Clerk.
-2. In your Clerk instance, open **Users** and copy the Clerk user IDs. Add trusted
-   administrator IDs to `CLERK_ADMIN_IDS` and approved driver IDs to
-   `CLERK_DRIVER_IDS`, separated by spaces. Recreate the gateway
-   (`docker compose up -d --force-recreate gateway`). Passengers can create
+2. In your Clerk instance, open **Sessions → Customize session token** and add
+   `{"email": "{{user.primary_email_address}}"}`. Clerk only makes verified
+   addresses primary. Put your own email in `CLERK_ADMIN_EMAILS` (space-separated;
+   `CLERK_DRIVER_EMAILS` works the same) and recreate the gateway
+   (`docker compose up -d --force-recreate gateway`). Everyone else asks for
+   driver or administrator access from the ride app's menu, or from the driver
+   screen, and an administrator approves them under **Access requests** in the
+   dashboard. Approval takes effect on their next page load. Passengers can create
    a profile as soon as they sign in. The dashboard is at `/` and the driver
    app is at `/ride/driver`. Ride profiles created with Clerk follow the
    account across devices. Existing demo profiles remain separate.

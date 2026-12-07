@@ -19,7 +19,7 @@ smtp=[optional(name) for name in ('SMTP_HOST','SMTP_PORT','SMTP_SECURITY','SMTP_
 # Keep integration configuration separate from bootstrap database and service credentials.
 integrations=[
     {'name':name,'valueFrom':{'secretKeyRef':{'name':'unter-integrations','key':name,'optional':True}}}
-    for name in ('CLERK_PUBLISHABLE_KEY','CLERK_ADMIN_IDS','CLERK_DRIVER_IDS',
+    for name in ('CLERK_PUBLISHABLE_KEY','CLERK_ADMIN_EMAILS','CLERK_DRIVER_EMAILS',
                  'STRIPE_SECRET_KEY','STRIPE_WEBHOOK_SECRET')
 ]
 
@@ -39,7 +39,7 @@ services={
  'mailer':{'module':'mailer','env':database('agent')+[sec('RABBITMQ_PASSWORD')]+smtp,'memory':'256Mi','cpu_limit':'250m'},
  'gateway':{'module':'gateway','env':auth+reader+[sec('ADMIN_USERNAME'),sec('ADMIN_PASSWORD'),env('GEOCODING_URL','https://photon.komoot.io'),
      env('CLERK_ALLOWED_ORIGINS','https://unter.windogs.win'),env('UNTER_PUBLIC_ORIGIN','https://unter.windogs.win'),
-     env('STRIPE_TEST_ONLY','true')]
+     env('STRIPE_TEST_ONLY','true'),env('CLERK_REQUIRED','true')]
      +integrations,'memory':'256Mi'},
 }
 for name, spec in services.items():

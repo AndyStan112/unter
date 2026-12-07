@@ -1,5 +1,5 @@
 import { createContext, useContext, type Dispatch, type SetStateAction } from 'react';
-export type RidePanel = 'menu' | 'history' | 'earnings' | 'settings' | null;
+export type RidePanel = 'menu' | 'history' | 'earnings' | 'settings' | 'access' | null;
 export const RideChrome = createContext<{
   sheetHeight: number;
   setSheetHeight: Dispatch<SetStateAction<number>>;

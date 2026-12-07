@@ -61,7 +61,7 @@ def test_kustomization_lists_every_manifest():
 
 def test_every_secret_reference_is_synced():
     required, optional = synced_keys()
-    integrations = {'CLERK_PUBLISHABLE_KEY', 'CLERK_ADMIN_IDS', 'CLERK_DRIVER_IDS',
+    integrations = {'CLERK_PUBLISHABLE_KEY', 'CLERK_ADMIN_EMAILS', 'CLERK_DRIVER_EMAILS',
                     'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET'}
     configured_integrations = set()
     for app, container in containers():
@@ -156,3 +156,10 @@ def test_quota_fits_every_pod():
     assert sum(memory(l['memory']) for l in limits) <= memory(quota['limits.memory'])
     assert sum(cpu(r['cpu']) for r in requests) <= cpu(quota['requests.cpu'])
     assert sum(memory(r['memory']) for r in requests) <= memory(quota['requests.memory'])
+
+
+def test_public_gateway_has_no_basic_auth_fallback():
+    gateway = next(container for app, container in containers() if app == 'gateway')
+    settings = {variable['name']: variable.get('value') for variable in gateway['env']}
+    assert settings['CLERK_REQUIRED'] == 'true'
+    assert settings['STRIPE_TEST_ONLY'] == 'true'

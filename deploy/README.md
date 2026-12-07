@@ -44,10 +44,21 @@ configuration. No credential from that file is copied into this repository.
 
 ## Clerk and Stripe on the public domain
 
-Configure a Clerk production instance for `unter.windogs.win`. Create the
-operator and approved driver accounts in that instance and use their Clerk
-user IDs for `CLERK_ADMIN_IDS` and `CLERK_DRIVER_IDS`. Separate multiple IDs
-with spaces. Passenger accounts can sign up directly.
+Configure a Clerk instance for `unter.windogs.win`. Under **Sessions →
+Customize session token**, add `{"email": "{{user.primary_email_address}}"}`:
+roles are matched by email, and without the claim nobody but approved requests
+gets driver or administrator access. Put the bootstrap administrators' emails in
+`CLERK_ADMIN_EMAILS` (and any pre-approved drivers in `CLERK_DRIVER_EMAILS`),
+separated by spaces. Everyone else signs up, asks for access in the ride app, and
+an administrator approves or revokes it under **Access requests** in the dashboard.
+
+The gateway sets `CLERK_REQUIRED=true`: if the Clerk key is ever missing, the API
+answers 503 to everyone instead of falling back to the admin basic-auth login.
+Only `/mcp` still uses that login, for MCP clients that can't sign in with Clerk.
+
+For a production Clerk instance, add its DNS records in Cloudflare as **DNS only**
+(grey cloud), and set up your own Google OAuth client under **SSO connections**:
+production instances don't share Clerk's development Google credentials.
 
 In the Stripe sandbox, open Workbench and create an HTTPS snapshot webhook for
 `https://unter.windogs.win/api/stripe/webhook` with
@@ -58,7 +69,8 @@ rejects live keys and live webhook events.
 From a trusted machine with Kubernetes access, put the Clerk publishable key,
 the two role lists, the Stripe API key, and the signing secret in a private
 env file outside the checkout. Use the variable names above and
-`CLERK_PUBLISHABLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
+`CLERK_PUBLISHABLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`. Keep the
+email lists here, not in tracked files: this repository is public.
 Create or update only the integration Secret:
 
 ```sh

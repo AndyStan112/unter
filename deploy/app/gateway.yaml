@@ -80,23 +80,25 @@ spec:
           value: https://unter.windogs.win
         - name: STRIPE_TEST_ONLY
           value: 'true'
+        - name: CLERK_REQUIRED
+          value: 'true'
         - name: CLERK_PUBLISHABLE_KEY
           valueFrom:
             secretKeyRef:
               name: unter-integrations
               key: CLERK_PUBLISHABLE_KEY
               optional: true
-        - name: CLERK_ADMIN_IDS
+        - name: CLERK_ADMIN_EMAILS
           valueFrom:
             secretKeyRef:
               name: unter-integrations
-              key: CLERK_ADMIN_IDS
+              key: CLERK_ADMIN_EMAILS
               optional: true
-        - name: CLERK_DRIVER_IDS
+        - name: CLERK_DRIVER_EMAILS
           valueFrom:
             secretKeyRef:
               name: unter-integrations
-              key: CLERK_DRIVER_IDS
+              key: CLERK_DRIVER_EMAILS
               optional: true
         - name: STRIPE_SECRET_KEY
           valueFrom:
