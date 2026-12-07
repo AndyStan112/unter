@@ -134,7 +134,20 @@ async def test_checkout_uses_locked_fare_and_reuses_attempt(monkeypatch):
     assert first == second
     assert first['headers']['Idempotency-Key'] == RIDER
     assert first['data']['line_items[0][price_data][unit_amount]'] == 5025
+    # Stripe API 2026-09-30 rejects payment_method_types on Checkout Sessions.
+    assert first['data']['allowed_payment_method_types[0]'] == 'card'
+    assert not any(key.startswith('payment_method_types') for key in first['data'])
     assert writer.await_count == 2
+
+
+def test_stripe_errors_are_summarized_without_request_data():
+    import httpx
+    response = httpx.Response(400, json={'error': {
+        'type': 'invalid_request_error', 'param': 'payment_method_types', 'message': 'no longer supported',
+        'request_log_url': 'https://dashboard.stripe.com/x'}})
+    summary = checkout.stripe_error(response)
+    assert summary == 'invalid_request_error payment_method_types: no longer supported'
+    assert checkout.stripe_error(httpx.Response(502, text='<html>')) == 'unreadable response'
 
 
 def test_sandbox_only_mode_rejects_live_keys(monkeypatch):

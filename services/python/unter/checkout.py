@@ -3,6 +3,7 @@ from decimal import Decimal
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 
@@ -10,6 +11,8 @@ import httpx
 from fastapi import HTTPException, Request
 
 from .clerk_auth import ORIGINS, core, profiles, require
+
+log = logging.getLogger(__name__)
 
 STRIPE = 'https://api.stripe.com/v1/checkout/sessions'
 
@@ -38,6 +41,15 @@ async def record(client, trip_id, session, state):
     })
 
 
+def stripe_error(response: httpx.Response) -> str:
+    """Stripe's error type, parameter and message: never request data or keys."""
+    try:
+        error = response.json().get('error') or {}
+        return f"{error.get('type')} {error.get('param') or ''}: {str(error.get('message'))[:300]}"
+    except (ValueError, AttributeError):
+        return 'unreadable response'
+
+
 async def start_checkout(trip_id, request: Request):
     key = stripe_key()
     if not key or not os.getenv('STRIPE_WEBHOOK_SECRET'):
@@ -63,7 +75,8 @@ async def start_checkout(trip_id, request: Request):
                 response = await client.post(STRIPE, headers={**headers, 'Idempotency-Key': attempt['attempt_id']}, data={
                     'mode': 'payment',
                     'expires_at': attempt['expires_at'],
-                    'payment_method_types[0]': 'card',
+                    # payment_method_types was removed from Checkout Sessions in Stripe API 2026-09-30.
+                    'allowed_payment_method_types[0]': 'card',
                     'line_items[0][price_data][currency]': 'ron',
                     'line_items[0][price_data][unit_amount]': amount,
                     'line_items[0][price_data][product_data][name]': 'Unter ride',
@@ -74,6 +87,7 @@ async def start_checkout(trip_id, request: Request):
                     'cancel_url': return_origin + '/ride/passenger?checkout=cancelled',
                 })
             if not response.is_success:
+                log.warning('Stripe Checkout refused (%s): %s', response.status_code, stripe_error(response))
                 raise HTTPException(503, 'Stripe could not open Checkout. Please retry.')
             session = response.json()
             if session['status'] == 'expired':
