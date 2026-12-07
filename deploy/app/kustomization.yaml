@@ -16,7 +16,7 @@ resources:
 images:
 - name: unter-core
   newName: ghcr.io/andystan112/unter-core
-  newTag: 1209fa1a427cd1030360118599fb60817274ad77
+  newTag: b4a3817ffe1253fc429d93537b78560bdb4697a5
 - name: unter-python
   newName: ghcr.io/andystan112/unter-python
-  newTag: 1209fa1a427cd1030360118599fb60817274ad77
+  newTag: b4a3817ffe1253fc429d93537b78560bdb4697a5
