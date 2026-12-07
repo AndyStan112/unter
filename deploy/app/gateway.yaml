@@ -74,6 +74,42 @@ spec:
               key: ADMIN_PASSWORD
         - name: GEOCODING_URL
           value: https://photon.komoot.io
+        - name: CLERK_ALLOWED_ORIGINS
+          value: https://unter.windogs.win
+        - name: UNTER_PUBLIC_ORIGIN
+          value: https://unter.windogs.win
+        - name: STRIPE_TEST_ONLY
+          value: 'true'
+        - name: CLERK_PUBLISHABLE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: unter-integrations
+              key: CLERK_PUBLISHABLE_KEY
+              optional: true
+        - name: CLERK_ADMIN_IDS
+          valueFrom:
+            secretKeyRef:
+              name: unter-integrations
+              key: CLERK_ADMIN_IDS
+              optional: true
+        - name: CLERK_DRIVER_IDS
+          valueFrom:
+            secretKeyRef:
+              name: unter-integrations
+              key: CLERK_DRIVER_IDS
+              optional: true
+        - name: STRIPE_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: unter-integrations
+              key: STRIPE_SECRET_KEY
+              optional: true
+        - name: STRIPE_WEBHOOK_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: unter-integrations
+              key: STRIPE_WEBHOOK_SECRET
+              optional: true
         - name: SERVICE_MODULE
           value: gateway
         securityContext:
