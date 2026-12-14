@@ -124,6 +124,7 @@ async def assigned_driver(trip_id: str, request: Request):
 
 
 ROLE_STATUSES = ('pending', 'approved', 'rejected', 'revoked')
+REFUND_STATUSES = ('PENDING', 'REFUNDED')
 
 
 def clerk_only():
@@ -200,6 +201,27 @@ async def decide_role(request_id: str, request: Request):
     by = request.state.email or request.state.subject
     return await role_service(core_call('POST', f'/internal/role-requests/{request_id}/decision',
                                         json={'decision': decision, 'decided_by': by}))
+
+
+@api.get('/refunds')
+async def refunds(request: Request, status: str | None = None):
+    if PUBLISHABLE_KEY:
+        await require_admin(request)
+    if status is not None and status not in REFUND_STATUSES:
+        raise HTTPException(422, 'Unknown status')
+    return await role_service(core_call('GET', '/internal/payments/refunds',
+                                        params={'status': status} if status else {}))
+
+
+@api.post('/refunds/{trip_id}/complete')
+async def complete_refund(trip_id: str, request: Request):
+    if PUBLISHABLE_KEY:
+        await require_admin(request)
+    if not UUID_TEXT.fullmatch(trip_id):
+        raise HTTPException(404)
+    by = getattr(request.state, 'email', '') or getattr(request.state, 'subject', '') or 'admin'
+    return await role_service(core_call('POST', f'/internal/payments/{trip_id}/refund',
+                                        json={'refunded_by': by}))
 
 api.include_router(places_router)
 

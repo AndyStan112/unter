@@ -18,7 +18,7 @@ import win.windogs.unter.Zones.*;
 
 @RestController
 public class Trips {
-    static final Set<String> STATUSES=Set.of("REQUESTED","OFFERED","ASSIGNED","PICKED_UP","COMPLETED","CANCELLED","UNMATCHED");
+    static final Set<String> STATUSES=Set.of("AWAITING_PAYMENT","REQUESTED","OFFERED","ASSIGNED","PICKED_UP","COMPLETED","CANCELLED","UNMATCHED");
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final Outbox outbox;
@@ -26,12 +26,13 @@ public class Trips {
     private final Zones zones;
     private final Earnings earnings;
     private final Routing routing;
-    public Trips(JdbcTemplate db, PlatformTransactionManager transactions, Outbox outbox, Dispatch dispatch, Zones zones, Earnings earnings, Routing routing) {
-        this.db=db; this.tx=new TransactionTemplate(transactions); this.outbox=outbox; this.dispatch=dispatch; this.zones=zones; this.earnings=earnings; this.routing=routing;
+    private final Pricing pricing;
+    public Trips(JdbcTemplate db, PlatformTransactionManager transactions, Outbox outbox, Dispatch dispatch, Zones zones, Earnings earnings, Routing routing, Pricing pricing) {
+        this.db=db; this.tx=new TransactionTemplate(transactions); this.outbox=outbox; this.dispatch=dispatch; this.zones=zones; this.earnings=earnings; this.routing=routing; this.pricing=pricing;
     }
 
     public record Trip(UUID id, UUID riderId, UUID driverId, String zone, Position pickup, Position dropoff, String status,
-                       BigDecimal surgeMultiplier, BigDecimal price, BigDecimal driverFare, BigDecimal commission, boolean paid, BigDecimal fareBeforeDiscount, BigDecimal discountAmount, UUID discountId, BigDecimal driverBonus, UUID incentiveId, Double distanceMeters, Double durationSeconds, String distanceSource, String pickupLabel, String dropoffLabel, Instant requestedAt, Instant assignedAt,
+                       BigDecimal surgeMultiplier, BigDecimal price, BigDecimal driverFare, BigDecimal commission, boolean paid, boolean paymentRequired, String refundStatus, Instant refundRequestedAt, Instant refundedAt, String refundedBy, BigDecimal fareBeforeDiscount, BigDecimal discountAmount, UUID discountId, BigDecimal driverBonus, UUID incentiveId, Double distanceMeters, Double durationSeconds, String distanceSource, String pickupLabel, String dropoffLabel, Instant requestedAt, Instant assignedAt,
                        Instant pickedUpAt, Instant completedAt, Instant cancelledAt) {}
     public record TripEvent(Trip trip) {}
     public record NewTrip(@NotNull UUID riderId, @NotNull @Valid Point pickup, @NotNull @Valid Point dropoff, @Size(max=250) String pickupLabel, @Size(max=250) String dropoffLabel) {}
@@ -41,7 +42,7 @@ public class Trips {
     static Trip map(ResultSet rs, int row) throws SQLException {
         return new Trip(rs.getObject("id",UUID.class),rs.getObject("rider_id",UUID.class),rs.getObject("driver_id",UUID.class),rs.getString("zone"),
                 new Position(rs.getDouble("pickup_lat"),rs.getDouble("pickup_lon")),new Position(rs.getDouble("dropoff_lat"),rs.getDouble("dropoff_lon")),
-                rs.getString("status"),rs.getBigDecimal("surge_multiplier"),rs.getBigDecimal("price"),rs.getBigDecimal("driver_fare"),rs.getBigDecimal("commission"),rs.getBoolean("paid"),rs.getBigDecimal("fare_before_discount"),rs.getBigDecimal("discount_amount"),rs.getObject("discount_id",UUID.class),rs.getBigDecimal("driver_bonus"),rs.getObject("incentive_id",UUID.class),Rows.decimalDouble(rs,"distance_meters"),Rows.decimalDouble(rs,"duration_seconds"),rs.getString("distance_source"),rs.getString("pickup_label"),rs.getString("dropoff_label"),Rows.time(rs,"requested_at"),
+                rs.getString("status"),rs.getBigDecimal("surge_multiplier"),rs.getBigDecimal("price"),rs.getBigDecimal("driver_fare"),rs.getBigDecimal("commission"),rs.getBoolean("paid"),rs.getBoolean("payment_required"),rs.getString("refund_status"),Rows.time(rs,"refund_requested_at"),Rows.time(rs,"refunded_at"),rs.getString("refunded_by"),rs.getBigDecimal("fare_before_discount"),rs.getBigDecimal("discount_amount"),rs.getObject("discount_id",UUID.class),rs.getBigDecimal("driver_bonus"),rs.getObject("incentive_id",UUID.class),Rows.decimalDouble(rs,"distance_meters"),Rows.decimalDouble(rs,"duration_seconds"),rs.getString("distance_source"),rs.getString("pickup_label"),rs.getString("dropoff_label"),Rows.time(rs,"requested_at"),
                 Rows.time(rs,"assigned_at"),Rows.time(rs,"picked_up_at"),Rows.time(rs,"completed_at"),Rows.time(rs,"cancelled_at"));
     }
     static Trip load(JdbcTemplate db, UUID id) {
@@ -54,21 +55,39 @@ public class Trips {
     private Trip update(String sql, Object... args) { return db.query(sql,Trips::map,args).get(0); }
 
     @PostMapping("/trips") @ResponseStatus(HttpStatus.CREATED)
-    public Trip create(@Valid @RequestBody NewTrip trip) {
+    public Trip create(@Valid @RequestBody NewTrip trip,
+                       @RequestHeader(value="X-Unter-Require-Payment", required=false) String requirePaymentHeader) {
         UUID id=UUID.randomUUID();
         Routing.Route route=routing.route(new Position(trip.pickup().lat(),trip.pickup().lon()),new Position(trip.dropoff().lat(),trip.dropoff().lon()));
-        tx.executeWithoutResult(status->{
+        boolean requirePayment="true".equalsIgnoreCase(requirePaymentHeader);
+        String zone=zones.nearest(trip.pickup().lat(),trip.pickup().lon());
+        boolean dispatchNow=Boolean.TRUE.equals(tx.execute(status->{
             if (db.queryForObject("SELECT count(*) FROM riders WHERE id=?",Integer.class,trip.riderId())==0)
                 throw Errors.badRequest("unknown_rider","Unknown rider");
+            BigDecimal surge=pricing.surge(zone);
+            BigDecimal fare=pricing.price(route.distanceMeters(),surge);
+            Optional<Pricing.AppliedDiscount> discount=pricing.bestDiscount(trip.riderId(),fare);
+            BigDecimal off=discount.map(Pricing.AppliedDiscount::amount).orElse(BigDecimal.ZERO);
+            BigDecimal price=fare.subtract(off), commission=Pricing.commission(price);
+            boolean needsPayment=requirePayment && price.signum()>0;
+            String initialStatus=needsPayment ? "AWAITING_PAYMENT" : "REQUESTED";
+            boolean initialPaid=!needsPayment && price.signum()==0;
             try {
-                db.update("INSERT INTO trips(id,rider_id,zone,pickup_lat,pickup_lon,dropoff_lat,dropoff_lon,distance_meters,duration_seconds,distance_source,pickup_label,dropoff_label) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                        id,trip.riderId(),zones.nearest(trip.pickup().lat(),trip.pickup().lon()),
-                        trip.pickup().lat(),trip.pickup().lon(),trip.dropoff().lat(),trip.dropoff().lon(),route.distanceMeters(),route.durationSeconds(),route.source(),trip.pickupLabel(),trip.dropoffLabel());
+                db.update("""
+                        INSERT INTO trips(id,rider_id,zone,pickup_lat,pickup_lon,dropoff_lat,dropoff_lon,status,
+                          surge_multiplier,fare_before_discount,discount_amount,discount_id,price,driver_fare,commission,
+                          paid,payment_required,distance_meters,duration_seconds,distance_source,pickup_label,dropoff_label)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        id,trip.riderId(),zone,
+                        trip.pickup().lat(),trip.pickup().lon(),trip.dropoff().lat(),trip.dropoff().lon(),initialStatus,
+                        surge,fare,off,discount.map(Pricing.AppliedDiscount::id).orElse(null),price,price.subtract(commission),commission,
+                        initialPaid,requirePayment,route.distanceMeters(),route.durationSeconds(),route.source(),trip.pickupLabel(),trip.dropoffLabel());
             } catch (DuplicateKeyException e) { throw Errors.conflict("rider_has_open_trip","Rider already has an open trip"); }
-            outbox.add("trip.requested",new TripEvent(load(db,id)));
-        });
-        // Look for a driver straight away; if nobody is free, the background sweep keeps trying.
-        dispatch.tryMatch(id);
+            if (!needsPayment) outbox.add("trip.requested",new TripEvent(load(db,id)));
+            return !needsPayment;
+        }));
+        // Look for a driver straight away once the ride is ready; if nobody is free, the background sweep keeps trying.
+        if (dispatchNow) dispatch.tryMatch(id);
         return load(db,id);
     }
     @GetMapping("/trips/{id}") public Trip get(@PathVariable UUID id) { return load(db,id); }
@@ -84,8 +103,14 @@ public class Trips {
     public Trip cancel(@PathVariable UUID id, @Valid @RequestBody ByRider by) {
         Trip trip=lock(id);
         if (!trip.riderId().equals(by.riderId())) throw Errors.conflict("not_your_trip","Trip belongs to another rider");
-        if (!Set.of("REQUESTED","OFFERED","ASSIGNED").contains(trip.status())) throw Errors.conflict("trip_not_cancellable","Trip is "+trip.status());
-        Trip cancelled=update("UPDATE trips SET status='CANCELLED', cancelled_at=now() WHERE id=? RETURNING *",id);
+        if (!Set.of("AWAITING_PAYMENT","REQUESTED","OFFERED","ASSIGNED").contains(trip.status())) throw Errors.conflict("trip_not_cancellable","Trip is "+trip.status());
+        Trip cancelled=update("""
+                UPDATE trips
+                SET status='CANCELLED',
+                    cancelled_at=now(),
+                    refund_status=CASE WHEN paid AND refund_status IS NULL THEN 'PENDING' ELSE refund_status END,
+                    refund_requested_at=CASE WHEN paid AND refund_status IS NULL THEN now() ELSE refund_requested_at END
+                WHERE id=? RETURNING *""",id);
         outbox.add("trip.cancelled",new TripEvent(cancelled));
         dispatch.freeDriver(trip.id());
         return cancelled;
@@ -103,7 +128,7 @@ public class Trips {
         if (!by.driverId().equals(current.driverId())) throw Errors.conflict("not_your_trip","Trip is not assigned to this driver");
         if (current.status().equals("COMPLETED")) return current;
         Trip trip=driversTrip(id,by.driverId(),"PICKED_UP");
-        Trip completed=update("UPDATE trips SET status='COMPLETED', completed_at=now(), paid=coalesce(price=0,false) WHERE id=? RETURNING *",trip.id());
+        Trip completed=update("UPDATE trips SET status='COMPLETED', completed_at=now(), paid=(paid OR coalesce(price=0,false)) WHERE id=? RETURNING *",trip.id());
         earnings.settle(completed);
         // Only reached on the change to COMPLETED (a repeat returns above), so a trip is counted once.
         db.update("UPDATE riders r SET completed_trips=r.completed_trips+1, last_completed_at=GREATEST(r.last_completed_at,t.completed_at) FROM trips t WHERE t.id=? AND r.id=t.rider_id",

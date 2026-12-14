@@ -19,7 +19,15 @@ export interface Driver extends Profile {
   zone: string | null;
 }
 export type TripStatus =
-  'REQUESTED' | 'OFFERED' | 'ASSIGNED' | 'PICKED_UP' | 'COMPLETED' | 'CANCELLED' | 'UNMATCHED';
+  | 'AWAITING_PAYMENT'
+  | 'REQUESTED'
+  | 'OFFERED'
+  | 'ASSIGNED'
+  | 'PICKED_UP'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'UNMATCHED';
+export type RefundStatus = 'PENDING' | 'REFUNDED';
 export interface Trip {
   id: string;
   rider_id: string;
@@ -28,10 +36,15 @@ export interface Trip {
   pickup: Point;
   dropoff: Point;
   status: TripStatus;
-  /** What the rider pays: fare_before_discount - discount_amount. Fixed when a driver accepts. */
+  /** What the rider pays: fare_before_discount - discount_amount. Fixed when booked. */
   price: number | null;
   driver_fare?: number | null;
   paid?: boolean;
+  payment_required?: boolean;
+  refund_status?: RefundStatus | null;
+  refund_requested_at?: string | null;
+  refunded_at?: string | null;
+  refunded_by?: string | null;
   /** Fare before rider discounts. */
   fare_before_discount?: number | null;
   discount_amount?: number;

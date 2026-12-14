@@ -51,8 +51,8 @@ public class Dispatch {
         } catch (RuntimeException e) { log.warn("Matching a trip failed, will retry: {}",e.getClass().getSimpleName()); }
     }
     private boolean offer(UUID tripId) {
-        // Claim the trip first: if it's no longer waiting (cancelled, or another matcher was faster), stop.
-        List<Trip> claimed=db.query("UPDATE trips SET status='OFFERED' WHERE id=? AND status='REQUESTED' RETURNING *",Trips::map,tripId);
+        // Claim the trip first: if it's no longer waiting (cancelled, unpaid, or another matcher was faster), stop.
+        List<Trip> claimed=db.query("UPDATE trips SET status='OFFERED' WHERE id=? AND status='REQUESTED' AND (NOT payment_required OR paid) RETURNING *",Trips::map,tripId);
         if (claimed.isEmpty()) return false;
         Trip trip=claimed.get(0);
         for (Candidate driver:candidates(trip)) {
@@ -87,16 +87,33 @@ public class Dispatch {
                     Offers::map,offerId);
             if (accepted.isEmpty()) throw ended(Offers.load(db,offerId));
             Trip trip=Trips.load(db,offer.tripId());
-            BigDecimal surge=pricing.surge(trip.zone());
+            if (trip.paymentRequired() && !trip.paid())
+                throw Errors.conflict("payment_required","Rider must pay before this ride can be accepted");
             List<Surge.Incentive> incentives=db.query("SELECT * FROM driver_incentives WHERE zone=? AND starts_at <= now() AND ends_at > now() ORDER BY created_at DESC, id DESC LIMIT 1",Surge::mapIncentive,trip.zone());
             Surge.Incentive incentive=incentives.isEmpty() ? null : incentives.get(0);
-            BigDecimal fare=trip.distanceMeters()==null ? pricing.price(trip.pickup(),trip.dropoff(),surge) : pricing.price(trip.distanceMeters(),surge);
-            // Freeze the fare and commission when the ride is accepted.
-            Optional<Pricing.AppliedDiscount> discount=pricing.bestDiscount(trip.riderId(),fare);
-            BigDecimal off=discount.map(Pricing.AppliedDiscount::amount).orElse(BigDecimal.ZERO);
-            BigDecimal price=fare.subtract(off), commission=Pricing.commission(price);
+            BigDecimal surge, fare, off, price, driverFare, commission;
+            UUID discountId;
+            if (trip.price()!=null) {
+                // Fare was already frozen at booking time.
+                surge=trip.surgeMultiplier();
+                fare=trip.fareBeforeDiscount();
+                off=trip.discountAmount()==null ? BigDecimal.ZERO : trip.discountAmount();
+                discountId=trip.discountId();
+                price=trip.price();
+                commission=trip.commission()==null ? Pricing.commission(price) : trip.commission();
+                driverFare=trip.driverFare()==null ? price.subtract(commission) : trip.driverFare();
+            } else {
+                surge=pricing.surge(trip.zone());
+                fare=trip.distanceMeters()==null ? pricing.price(trip.pickup(),trip.dropoff(),surge) : pricing.price(trip.distanceMeters(),surge);
+                Optional<Pricing.AppliedDiscount> discount=pricing.bestDiscount(trip.riderId(),fare);
+                off=discount.map(Pricing.AppliedDiscount::amount).orElse(BigDecimal.ZERO);
+                discountId=discount.map(Pricing.AppliedDiscount::id).orElse(null);
+                price=fare.subtract(off);
+                commission=Pricing.commission(price);
+                driverFare=price.subtract(commission);
+            }
             Trip assigned=db.query("UPDATE trips SET status='ASSIGNED', driver_id=?, assigned_at=now(), surge_multiplier=?, fare_before_discount=?, discount_amount=?, discount_id=?, price=?, driver_fare=?, commission=?, driver_bonus=?, incentive_id=? WHERE id=? AND status='OFFERED' RETURNING *",
-                    Trips::map,driverId,surge,fare,off,discount.map(Pricing.AppliedDiscount::id).orElse(null),price,price.subtract(commission),commission,
+                    Trips::map,driverId,surge,fare,off,discountId,price,driverFare,commission,
                     incentive==null ? BigDecimal.ZERO : incentive.bonusPerTrip(),incentive==null ? null : incentive.id(),trip.id()).get(0);
             if (db.update("UPDATE drivers SET status='ON_TRIP', updated_at=now() WHERE id=? AND status='OFFERED' AND current_trip_id=?",driverId,trip.id())==0)
                 throw new IllegalStateException("Driver is not holding this offer");
@@ -151,7 +168,12 @@ public class Dispatch {
             tryMatch(trip);
     }
     private void giveUp(UUID tripId) {
-        for (Trip trip:db.query("UPDATE trips SET status='UNMATCHED' WHERE id=? AND status='REQUESTED' RETURNING *",Trips::map,tripId))
+        for (Trip trip:db.query("""
+                UPDATE trips
+                SET status='UNMATCHED',
+                    refund_status=CASE WHEN paid AND refund_status IS NULL THEN 'PENDING' ELSE refund_status END,
+                    refund_requested_at=CASE WHEN paid AND refund_status IS NULL THEN now() ELSE refund_requested_at END
+                WHERE id=? AND status='REQUESTED' RETURNING *""",Trips::map,tripId))
             outbox.add("trip.unmatched",new TripEvent(trip));
     }
 

@@ -135,6 +135,8 @@ async def ride_access(client, request, segments, payload, uuid_pattern):
     if method == 'POST' and not tail and resource in ('riders', 'drivers'):
         require(resource == 'riders' or 'driver' in allowed)
         return '', payload, {'X-Unter-Clerk-Subject': subject}
+    if method == 'POST' and segments == ['trips']:
+        headers['X-Unter-Require-Payment'] = 'true'
     if 'admin' in allowed:
         return query, payload, headers
 

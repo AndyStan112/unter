@@ -79,7 +79,13 @@ export default function PassengerPage() {
       <RideSheet label="Book a ride">
         {checkout === 'success' && !trip?.paid && (
           <Alert severity="info" onClose={() => setParams({}, { replace: true })}>
-            Checkout returned to Unter. Your ride will show Paid after Stripe confirms the payment.
+            Checkout returned to Unter. We’ll start finding your driver as soon as Stripe confirms
+            the payment.
+          </Alert>
+        )}
+        {checkout === 'cancelled' && trip?.status === 'AWAITING_PAYMENT' && (
+          <Alert severity="info" onClose={() => setParams({}, { replace: true })}>
+            Checkout was cancelled. Complete payment to request a driver, or cancel the ride.
           </Alert>
         )}
 
@@ -175,7 +181,7 @@ export default function PassengerPage() {
               </Alert>
             )}
             <Stack direction="row" alignItems="center" justifyContent="space-between">
-              <Chip label="Pay after the ride" size="small" variant="outlined" />
+              <Chip label="Pay before the ride" size="small" variant="outlined" />
               {estimate.plan && estimate.plan.surge_multiplier > 1 && (
                 <Typography variant="body2" color="text.secondary">
                   Busy area · {estimate.plan.surge_multiplier}×

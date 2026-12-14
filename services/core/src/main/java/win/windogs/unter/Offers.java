@@ -36,10 +36,16 @@ public class Offers {
         List<Offer> pending=db.query("SELECT * FROM offers WHERE driver_id=? AND status='PENDING' AND expires_at > now()",Offers::map,id);
         if (pending.isEmpty()) return ResponseEntity.noContent().build();
         Trip trip=Trips.load(db,pending.get(0).tripId());
-        BigDecimal surge=pricing.surge(trip.zone());
-        BigDecimal fare=trip.distanceMeters()==null ? pricing.price(trip.pickup(),trip.dropoff(),surge) : pricing.price(trip.distanceMeters(),surge);
-        BigDecimal net=fare.subtract(pricing.bestDiscount(trip.riderId(),fare).map(Pricing.AppliedDiscount::amount).orElse(BigDecimal.ZERO));
-        return ResponseEntity.ok(new DriverOffer(pending.get(0),trip,net.subtract(Pricing.commission(net))));
+        BigDecimal estimated;
+        if (trip.driverFare()!=null) {
+            estimated=trip.driverFare();
+        } else {
+            BigDecimal surge=pricing.surge(trip.zone());
+            BigDecimal fare=trip.distanceMeters()==null ? pricing.price(trip.pickup(),trip.dropoff(),surge) : pricing.price(trip.distanceMeters(),surge);
+            BigDecimal net=fare.subtract(pricing.bestDiscount(trip.riderId(),fare).map(Pricing.AppliedDiscount::amount).orElse(BigDecimal.ZERO));
+            estimated=net.subtract(Pricing.commission(net));
+        }
+        return ResponseEntity.ok(new DriverOffer(pending.get(0),trip,estimated));
     }
     @PostMapping("/offers/{id}/accept") public OfferEvent accept(@PathVariable UUID id, @Valid @RequestBody ByDriver by) {
         return dispatch.accept(id,by.driverId());

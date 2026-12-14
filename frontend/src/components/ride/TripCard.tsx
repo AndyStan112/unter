@@ -7,6 +7,8 @@ import {
   Chip,
   Dialog,
   DialogActions,
+  DialogContent,
+  DialogContentText,
   DialogTitle,
   LinearProgress,
   Stack,
@@ -140,6 +142,13 @@ export function TripCard({ role, onDone }: { role: Role; onDone?: () => void }) 
       ) : null}
       <Dialog open={confirmCancel} onClose={() => setConfirmCancel(false)}>
         <DialogTitle>Cancel this ride?</DialogTitle>
+        {trip.paid && (
+          <DialogContent>
+            <DialogContentText>
+              This ride has already been paid and will be marked for a refund.
+            </DialogContentText>
+          </DialogContent>
+        )}
         <DialogActions>
           <Button onClick={() => setConfirmCancel(false)} color="inherit">
             Keep ride

@@ -5,6 +5,7 @@ import { locationName } from './RouteFields';
 import { money } from './EarningsCard';
 import type { Role, Trip, Zone } from '../../types/ride';
 const statuses: Record<string, string> = {
+  AWAITING_PAYMENT: 'Awaiting payment',
   COMPLETED: 'Completed',
   CANCELLED: 'Cancelled',
   UNMATCHED: 'No driver found',
@@ -36,7 +37,11 @@ export function TripHistory({ trips, zones, role }: { trips: Trip[]; zones: Zone
                 · {statuses[trip.status]}
               </Typography>
             </Box>
-            {trip.price != null && trip.status === 'COMPLETED' && (
+            {trip.price != null &&
+              (trip.status === 'COMPLETED' ||
+                trip.status === 'AWAITING_PAYMENT' ||
+                trip.paid ||
+                trip.refund_status) && (
               <Box sx={{ textAlign: 'right' }}>
                 <Typography fontWeight={600} sx={{ whiteSpace: 'nowrap' }}>
                   {money(role === 'driver' ? (trip.driver_fare ?? trip.price) : trip.price)}

@@ -1,8 +1,10 @@
 import type { Point, Role, Trip, TripStatus, Zone } from '../types/ride';
 export const isTerminal = (trip: Trip | null) =>
   !trip || ['COMPLETED', 'CANCELLED', 'UNMATCHED'].includes(trip.status);
-export const canCancel = (trip: Trip) => ['REQUESTED', 'OFFERED', 'ASSIGNED'].includes(trip.status);
+export const canCancel = (trip: Trip) =>
+  ['AWAITING_PAYMENT', 'REQUESTED', 'OFFERED', 'ASSIGNED'].includes(trip.status);
 const labels: Record<TripStatus, string> = {
+  AWAITING_PAYMENT: 'Pay to request a driver',
   REQUESTED: 'Finding your driver',
   OFFERED: 'Finding your driver',
   ASSIGNED: 'Your driver is on the way',

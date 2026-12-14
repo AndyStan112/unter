@@ -59,8 +59,8 @@ async def start_checkout(trip_id, request: Request):
         accounts = await profiles(client, request.state)
         trip = await core(client, 'GET', '/trips/' + trip_id)
         require(accounts.get('passenger', {}).get('id') == trip['rider_id'])
-        if trip['status'] != 'COMPLETED' or trip['paid']:
-            raise HTTPException(409, 'This trip does not have an outstanding fare')
+        if trip['status'] != 'AWAITING_PAYMENT' or trip['paid']:
+            raise HTTPException(409, 'This trip is not awaiting payment')
         amount = int(Decimal(str(trip['price'])) * 100)
         headers = {'Authorization': f'Bearer {key}'}
         for _ in range(2):

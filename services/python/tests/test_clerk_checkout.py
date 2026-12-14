@@ -63,7 +63,7 @@ async def test_checkout_enforces_trip_ownership_before_creating_attempt(monkeypa
     monkeypatch.setenv('STRIPE_WEBHOOK_SECRET', 'whsec_fake')
     monkeypatch.setattr(checkout, 'origin', lambda: 'http://localhost:5180')
     monkeypatch.setattr(checkout, 'profiles', AsyncMock(return_value={'passenger': {'id': RIDER}}))
-    core = AsyncMock(return_value={'rider_id': TRIP, 'status': 'COMPLETED', 'paid': False})
+    core = AsyncMock(return_value={'rider_id': TRIP, 'status': 'AWAITING_PAYMENT', 'paid': False})
     monkeypatch.setattr(checkout, 'core', core)
     with pytest.raises(HTTPException, match='403'):
         await checkout.start_checkout(TRIP, request('POST'))
@@ -110,7 +110,7 @@ async def test_checkout_uses_locked_fare_and_reuses_attempt(monkeypatch):
     monkeypatch.setattr(checkout, 'origin', lambda: 'http://localhost:5180')
     monkeypatch.setattr(checkout, 'profiles', AsyncMock(return_value={'passenger': {'id': RIDER}}))
     attempt = {'attempt_id': RIDER, 'session_id': None, 'expires_at': int(time.time()) + 80000}
-    trip = {'rider_id': RIDER, 'status': 'COMPLETED', 'paid': False, 'price': '50.25'}
+    trip = {'rider_id': RIDER, 'status': 'AWAITING_PAYMENT', 'paid': False, 'price': '50.25'}
     monkeypatch.setattr(checkout, 'core', AsyncMock(side_effect=[trip, attempt, trip, attempt]))
     writer = AsyncMock()
     monkeypatch.setattr(checkout, 'record', writer)
@@ -138,6 +138,32 @@ async def test_checkout_uses_locked_fare_and_reuses_attempt(monkeypatch):
     assert first['data']['allowed_payment_method_types[0]'] == 'card'
     assert not any(key.startswith('payment_method_types') for key in first['data'])
     assert writer.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_checkout_requires_awaiting_payment_status(monkeypatch):
+    monkeypatch.setenv('STRIPE_SECRET_KEY', 'sk_test_fake')
+    monkeypatch.setenv('STRIPE_WEBHOOK_SECRET', 'whsec_fake')
+    monkeypatch.setattr(checkout, 'origin', lambda: 'http://localhost:5180')
+    monkeypatch.setattr(checkout, 'profiles', AsyncMock(return_value={'passenger': {'id': RIDER}}))
+    for status in ('REQUESTED', 'ASSIGNED', 'COMPLETED', 'CANCELLED'):
+        monkeypatch.setattr(checkout, 'core', AsyncMock(return_value={
+            'rider_id': RIDER, 'status': status, 'paid': False, 'price': '20.00'}))
+        with pytest.raises(HTTPException, match='409'):
+            await checkout.start_checkout(TRIP, request('POST'))
+
+
+@pytest.mark.asyncio
+async def test_trip_creation_sets_require_payment_header_for_passenger_and_admin(monkeypatch):
+    import re
+    pattern = re.compile(r'[0-9a-f-]{36}')
+    body = json.dumps({'rider_id': RIDER, 'pickup': {'lat': 45.75, 'lon': 21.22},
+                       'dropoff': {'lat': 45.76, 'lon': 21.23}}).encode()
+    for user_roles in (['passenger'], ['passenger', 'admin']):
+        monkeypatch.setattr(clerk_auth, 'account', AsyncMock(return_value={
+            'roles': user_roles, 'profiles': {'passenger': {'id': RIDER}}}))
+        _, _, headers = await clerk_auth.ride_access(None, request('POST'), ['trips'], body, pattern)
+        assert headers == {'X-Unter-Require-Payment': 'true'}
 
 
 def test_stripe_errors_are_summarized_without_request_data():
@@ -260,6 +286,20 @@ def test_only_admins_list_and_decide_role_requests(clerk_gateway):
     assert client.post(path, json={'decision': 'approved'}).is_success
     assert calls[-1][:3] == ('POST', f'/internal/role-requests/{TRIP}/decision',
                              {'decision': 'approved', 'decided_by': 'asker@example.com'})
+
+
+def test_only_admins_list_and_complete_refunds(clerk_gateway):
+    client, calls, roles, _ = clerk_gateway
+    assert client.get('/api/refunds').status_code == 403
+    assert client.post(f'/api/refunds/{TRIP}/complete').status_code == 403
+    assert calls == []
+    roles['value'] = ['passenger', 'admin']
+    assert client.get('/api/refunds?status=PENDING').status_code == 200
+    assert calls[-1][1] == '/internal/payments/refunds'
+    assert calls[-1][3] == {'status': 'PENDING'}
+    assert client.get('/api/refunds?status=OTHER').status_code == 422
+    assert client.post(f'/api/refunds/{TRIP}/complete').is_success
+    assert calls[-1][:3] == ('POST', f'/internal/payments/{TRIP}/refund', {'refunded_by': 'asker@example.com'})
 
 
 def test_required_sign_in_fails_closed_without_basic_auth():
